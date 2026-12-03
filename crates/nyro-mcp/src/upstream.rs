@@ -1,4 +1,6 @@
 //! Single-operation SDK clients with bounded HTTP and no recovery/replay.
+mod progress;
+
 use crate::{
     body,
     config::{Config, Server},
@@ -7,9 +9,9 @@ use crate::{
 use axum::http::{HeaderName, HeaderValue};
 use futures::{StreamExt, stream::BoxStream};
 use rmcp::{
-    ClientHandler, RoleClient, RoleServer,
+    ClientHandler, RoleServer,
     model::*,
-    service::{ClientLifecycleMode, NotificationContext, Peer, serve_client_with_lifecycle_and_ct},
+    service::{ClientLifecycleMode, RequestContext, serve_client_with_lifecycle_and_ct},
     transport::{
         StreamableHttpClientTransport,
         common::client_side_sse::SseRetryPolicy,
@@ -164,17 +166,8 @@ impl SseRetryPolicy for NoRetry {
         None
     }
 }
-struct Client {
-    downstream: Peer<RoleServer>,
-}
+struct Client;
 impl ClientHandler for Client {
-    async fn on_progress(
-        &self,
-        params: ProgressNotificationParam,
-        _: NotificationContext<RoleClient>,
-    ) {
-        let _ = self.downstream.notify_progress(params).await;
-    }
     fn get_info(&self) -> ClientConfig {
         ClientConfig::new(
             ClientCapabilities::default(),
@@ -192,10 +185,10 @@ pub(crate) async fn run(
     config: Arc<Config>,
     server: Server,
     operation: Operation,
-    peer: Peer<RoleServer>,
-    cancel: CancellationToken,
+    context: RequestContext<RoleServer>,
     deadline: Instant,
 ) -> Result<ServerResult, ErrorData> {
+    let cancel = context.ct;
     let ct = cancel.child_token();
     let _guard = ct.clone().drop_guard();
     let adapter = BoundedClient {
@@ -212,8 +205,18 @@ pub(crate) async fn run(
     transport_config.retry_config = Arc::new(NoRetry);
     transport_config.max_sse_event_size = config.max_frame_bytes;
     let transport = StreamableHttpClientTransport::with_client(adapter, transport_config);
+    let method = match &operation {
+        Operation::List(_) => "tools/list",
+        Operation::Call(..) => "tools/call",
+    };
+    let transport = progress::ProgressTransport::new(
+        transport,
+        context.peer,
+        method,
+        context.meta.get_progress_token(),
+    );
     let connect = serve_client_with_lifecycle_and_ct(
-        Client { downstream: peer },
+        Client,
         transport,
         ClientLifecycleMode::Discover {
             preferred_versions: vec![ProtocolVersion::V_2026_07_28],
@@ -273,13 +276,8 @@ pub(crate) async fn run(
                         return Err(ErrorData::invalid_params("Tool unavailable", None));
                     }
                 }
-                // Keep only the request's progress token. Client identity/capabilities
-                // on the next hop describe Nyro, never the downstream peer.
-                params.meta = params.meta.and_then(|meta| {
-                    let raw = serde_json::to_value(meta).ok()?;
-                    let token = raw.get("progressToken")?;
-                    serde_json::from_value(serde_json::json!({"progressToken":token})).ok()
-                });
+                // The SDK supplies this hop's identity, capabilities and progress token.
+                params.meta = None;
                 match client
                     .call_tool_once(params)
                     .await

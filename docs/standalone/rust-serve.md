@@ -47,9 +47,9 @@ models:
     api_key: env.MY_CHAT_API_KEY
 ```
 
-Set `MY_CHAT_API_KEY` and run `openlynx serve --config gateway.yaml`. The gateway reads the file once and binds to `127.0.0.1:19530`. Use `--listen` to change the address. This mode serves the model API and health endpoints. Console and management paths return 404.
+Set `MY_CHAT_API_KEY` and run `openlynx serve --config gateway.yaml`. The gateway reads the file once and binds to `127.0.0.1:19530`. Use `--listen` to change the address. Models, MCP services and health endpoints share this listener. Console and management paths return 404.
 
-With `keys` omitted or set to `[]`, the gateway creates or reuses `~/.openlynx/client.key`. Use its contents as the client credential. The generated file has mode `0600` on Unix and an owner-only access control list on Windows. To supply keys explicitly, use entries with `id` and `key` under `keys`. Every listed key can use every configured model. A whole scalar such as `env.MY_CHAT_API_KEY` reads that environment variable at startup. Missing or empty references fail startup.
+With `keys` omitted or set to `[]`, the gateway creates or reuses `~/.openlynx/client.key`. Use its contents as the client credential. The generated file has mode `0600` on Unix and an owner-only access control list on Windows. To supply keys explicitly, use entries with `id` and `key` under `keys`. Every listed key can access every configured model and MCP service. Each service controls which tools are available. A whole scalar such as `env.MY_CHAT_API_KEY` reads that environment variable at startup. Missing or empty references fail startup.
 
 ```sh
 curl http://127.0.0.1:19530/v1/models \
@@ -59,6 +59,20 @@ curl http://127.0.0.1:19530/v1/models \
 Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. Supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages`, `/embeddings`, or `/models/<upstream-model>:generateContent`. The gateway preserves the URL prefix and query. For Gemini, put the actual upstream model in the URL and leave `alt` to the gateway. It selects the streaming method and adds `alt=sse` for stream requests. Distinct configured IDs must resolve to distinct public names.
 
 To use a built-in provider from YAML, declare its `id` and `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash` under `models`. The YAML key can reference any environment variable. [Complete YAML example](openlynx.yaml)
+
+### MCP services
+
+The following file serves a single MCP service. You can add `models` to the same file.
+
+```yaml
+mcps:
+  - id: docs
+    url: https://tools.example.com/mcp
+    api_key: env.DOCS_MCP_TOKEN
+    allowed_tools: [search, read]
+```
+
+Point your MCP client at `http://127.0.0.1:19530/mcp/docs` and send the gateway client key in `Authorization: Bearer <key>`. The upstream Streamable HTTP `url` consists of an HTTP(S) scheme, host, optional port and path. Set `api_key` when the upstream requires a Bearer token, or omit it for an upstream that accepts unauthenticated requests. Each service requires a nonempty list of exact tool names. `tools/list` shows only those tools, and a `tools/call` outside the list returns HTTP 403. The gateway supports the stateless protocol revision `2026-07-28`. [MCP protocol and transport](rust-mcp.md)
 
 ## Resource-based deployments
 

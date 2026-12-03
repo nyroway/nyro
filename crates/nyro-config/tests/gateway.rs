@@ -24,6 +24,7 @@ fn documented_example_compiles_offline() {
             .collect::<Vec<_>>(),
         ["deepseek-flash", "my-chat"]
     );
+    assert_eq!(config.mcp.servers["docs"].allowed_tools, ["search"]);
 }
 
 fn load(yaml: &str) -> anyhow::Result<nyro_config::compile::Compiled> {
@@ -50,6 +51,83 @@ fn minimal_custom_gateway_uses_one_target_and_a_separate_client_key() {
     );
     assert!(config.keys.authenticate("test-upstream").is_err());
     assert!(config.keys.authenticate("test-local-default").is_ok());
+}
+
+#[test]
+fn personal_mcp_services_share_client_keys_and_keep_their_own_tools() {
+    let mcps = "mcps:
+  - {id: search, url: 'https://tools.example/mcp', api_key: env.UPSTREAM, allowed_tools: [find]}
+  - {id: docs, url: 'https://tools.example/mcp', allowed_tools: [read]}";
+    for (yaml, model_count) in [(mcps.to_owned(), 0), (format!("{CUSTOM}\n{mcps}"), 1)] {
+        let compiled = load(&yaml).unwrap();
+        assert_eq!(compiled.llm.models.len(), model_count);
+        assert!(compiled.llm_policies.require_client_key);
+        let subject = compiled.keys.authenticate("test-local-default").unwrap();
+        assert!(compiled.keys.authenticate("test-upstream").is_err());
+        let services = compiled.mcp.servers;
+        let search = &services["search"];
+        assert_eq!(search.url, "https://tools.example/mcp");
+        assert_eq!(search.bearer_token.as_deref(), Some("test-upstream"));
+        assert_eq!(search.allowed_tools, ["find"]);
+        assert_eq!(search.subjects, [subject.id.as_str()]);
+        let docs = &services["docs"];
+        assert!(docs.bearer_token.is_none());
+        assert_eq!(docs.allowed_tools, ["read"]);
+        assert_eq!(docs.subjects, search.subjects);
+    }
+}
+
+#[test]
+fn invalid_personal_mcp_resources_fail_before_creating_a_client_key() {
+    for (yaml, reason) in [
+        ("{}", "at least one"),
+        ("models: []\nmcps: []", "at least one"),
+        ("mcps: [{id: s, allowed_tools: [read]}]", "url"),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp'}]",
+            "allowed_tools",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp', allowed_tools: []}]",
+            "allowed_tools",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp', allowed_tools: ['*']}]",
+            "allowed_tools",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp', allowed_tools: [read, read]}]",
+            "allowed_tools",
+        ),
+        (
+            "mcps: [{id: s/bad, url: 'https://example.test/mcp', allowed_tools: [read]}]",
+            "ID",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp?key=private-marker', allowed_tools: [read]}]",
+            "URL",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp', api_key: 'private-marker token', allowed_tools: [read]}]",
+            "token",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp', api_key: env.MISSING, allowed_tools: [read]}]",
+            "MISSING",
+        ),
+        (
+            "mcps: [{id: s, url: 'https://example.test/mcp', allowed_tools: [a]}, {id: s, url: 'https://example.test/mcp', allowed_tools: [b]}]",
+            "duplicate MCP",
+        ),
+    ] {
+        let err = Config::from_yaml_with(yaml, |_| None)
+            .and_then(|config| config.compile(|| panic!("invalid resources must not create a key")))
+            .err()
+            .expect("invalid MCP configuration");
+        let message = err.to_string();
+        assert!(message.contains(reason), "expected {reason}: {message}");
+        assert!(!message.contains("private-marker"));
+    }
 }
 
 #[test]

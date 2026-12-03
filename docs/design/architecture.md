@@ -64,11 +64,11 @@ flowchart TD
 
 ## 启动与运行资源
 
-启动设置来自 CLI 和环境变量。个人网关的 YAML 接受 `providers`、`models`、`keys`，自定义模型只需 `models`。下表中的资源配置版使用 `version: 1`、`upstreams`、`models`、`mcps`、`consumers`。
+启动设置来自 CLI 和环境变量。个人网关的 YAML 接受 `providers`、`models`、`mcps`、`keys`，至少声明一个模型或 MCP 服务。每个 MCP 服务直连一个上游，有独立的工具允许列表，与模型共用客户端密钥。下表中的资源配置版使用 `version: 1`、`upstreams`、`models`、`mcps`、`consumers`。
 
 | 入口 | 行为 |
 |---|---|
-| `openlynx [serve] --config …` | 个人网关，启动时读取 YAML 中的模型和客户端密钥 |
+| `openlynx [serve] --config …` | 个人网关，启动时读取模型、MCP 服务和客户端密钥，在同一端口提供服务 |
 | `openlynx [serve] --model …` | 个人网关，从内置厂商目录或自定义模型的完整 `--api-base` 构建单模型配置，从环境读取上游密钥 |
 | `openlynx proxy --config …` | 仅数据面；启动读一次文件 |
 | `openlynx proxy --server …` | 仅数据面；HTTP 长轮询接收完整快照 |

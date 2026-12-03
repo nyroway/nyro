@@ -54,7 +54,7 @@ pub(crate) struct ProxyOptions {
     .args(["config", "model"])
     .conflicts_with_all(["admin_token_file", "admin_listen", "enable_proxy", "sync_listen", "sync_token_file"])))]
 pub(crate) struct Options {
-    /// Read a personal gateway YAML file once and serve the model API.
+    /// Read a personal gateway YAML file once and serve its models and MCP services.
     #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
     /// Serve one built-in provider/model or custom model using an upstream key from the environment.
