@@ -43,7 +43,9 @@ Claude Code · Codex CLI · Gemini CLI · OpenCode
 
 Nyro 同时提供 **桌面应用**（macOS / Windows / Linux）和 **独立服务端二进制**，适用于无头部署与自托管场景。
 
-实验性 Rust 网关可通过 `cargo build -p nyro --bin openlynx` 构建。运行 `openlynx proxy --config <文件>` 会在启动时读取资源文件并提供 LLM 和 MCP 服务。支持的协议、路由和限制见 [Rust 文件配置代理指南](docs/standalone/rust-proxy_CN.md)，数据库部署见 [Rust serve 指南](docs/standalone/rust-serve_CN.md)。
+通过 `cargo build -p nyro --bin openlynx` 构建实验性个人网关。运行 `openlynx serve --config gateway.yaml` 即可在 `127.0.0.1:19530` 使用 DeepSeek 或自定义模型。[YAML 示例](docs/standalone/openlynx.yaml) · [启动与客户端密钥](docs/standalone/rust-serve_CN.md#个人-yaml-网关)
+
+资源配置版网关通过 `openlynx proxy --config resources.yaml` 提供 LLM 和 MCP 服务。[Rust 文件配置代理指南](docs/standalone/rust-proxy_CN.md)
 
 ---
 

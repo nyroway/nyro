@@ -1,0 +1,13 @@
+providers:
+  - id: deepseek
+    api_key: env.DEEPSEEK_API_KEY
+
+models:
+  - id: deepseek/deepseek-flash
+  - id: openlynx/my-chat
+    api_base: env.MY_CHAT_ENDPOINT
+    api_key: env.MY_CHAT_API_KEY
+
+keys:
+  - id: local
+    key: env.OPENLYNX_CLIENT_KEY

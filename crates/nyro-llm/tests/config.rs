@@ -10,6 +10,7 @@ fn valid_config() -> Config {
         providers: BTreeMap::from([(
             "openai".into(),
             Provider {
+                endpoints: vec![],
                 kind: ProviderKind::Openai,
                 api: None,
                 native_chat: false,

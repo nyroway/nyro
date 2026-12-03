@@ -7,6 +7,9 @@ use std::{
 };
 use thiserror::Error;
 
+mod endpoint;
+pub use endpoint::{EndpointPath, InvalidEndpoint};
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -43,6 +46,9 @@ pub struct Provider {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<OpenAiApi>,
     pub base_url: String,
+    /// Explicit protocol paths on this origin. The first is the conversion fallback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<EndpointPath>,
     #[serde(default)]
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +298,20 @@ impl Config {
                     provider: id.clone(),
                 });
             }
+            if let Some(first) = provider.endpoints.first()
+                && (first.kind() != provider.kind
+                    || first.api().unwrap_or_default() != provider.api.unwrap_or_default()
+                    || provider.endpoints.iter().enumerate().any(|(i, path)| {
+                        path.workload() != first.workload()
+                            || provider.endpoints[..i]
+                                .iter()
+                                .any(|other| other.format() == path.format())
+                    }))
+            {
+                return Err(ConfigError::InvalidProviderApi {
+                    provider: id.clone(),
+                });
+            }
             let url =
                 Url::parse(&provider.base_url).map_err(|_| ConfigError::InvalidProviderUrl {
                     provider: id.clone(),
@@ -375,6 +395,14 @@ impl Config {
                     return Err(ConfigError::EmptyUpstreamModel { model: id.clone() });
                 }
                 let kind = provider.kind;
+                if let Some(endpoint) = provider.endpoints.first()
+                    && model
+                        .workloads
+                        .iter()
+                        .any(|workload| *workload != endpoint.workload())
+                {
+                    return Err(ConfigError::UnsupportedWorkload { model: id.clone() });
+                }
                 if (kind != ProviderKind::Openai || provider.api == Some(OpenAiApi::Responses))
                     && model.workloads.contains(&Workload::Embedding)
                 {

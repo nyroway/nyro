@@ -2965,6 +2965,8 @@ dependencies = [
  "nyro-llm",
  "nyro-mcp",
  "nyro-sync",
+ "rand 0.8.6",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -2973,6 +2975,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3007,13 +3010,16 @@ dependencies = [
 name = "nyro-config"
 version = "1.8.3"
 dependencies = [
+ "anyhow",
  "nyro-authn",
  "nyro-balance",
  "nyro-limit",
  "nyro-llm",
  "nyro-mcp",
+ "nyro-provider",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "serde_yaml",
  "sha2",
  "tempfile",
@@ -3124,6 +3130,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -3160,6 +3167,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "nyro-provider"
+version = "1.8.3"
 
 [[package]]
 name = "nyro-server"
