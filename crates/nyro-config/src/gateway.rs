@@ -130,7 +130,11 @@ impl Config {
             );
             config.providers.insert(
                 provider.id,
-                upstream(definition.endpoints, provider.api_key)?,
+                upstream(
+                    definition.endpoints,
+                    provider.api_key,
+                    Some(definition.auth),
+                )?,
             );
         }
         for model in self.models {
@@ -145,7 +149,7 @@ impl Config {
                 let binding = format!("model/{name}");
                 config
                     .providers
-                    .insert(binding.clone(), upstream(&[&url], key)?);
+                    .insert(binding.clone(), upstream(&[&url], key, None)?);
                 binding
             } else {
                 ensure!(
@@ -158,7 +162,11 @@ impl Config {
                 );
                 namespace.to_owned()
             };
-            let workload = config.providers[&binding].endpoints[0].workload();
+            let workloads: BTreeSet<_> = config.providers[&binding]
+                .endpoints
+                .iter()
+                .map(llm::EndpointPath::workload)
+                .collect();
             config.models.insert(
                 name.into(),
                 llm::Model {
@@ -172,7 +180,7 @@ impl Config {
                     }],
                     max_attempts: 1,
                     health: None,
-                    workloads: vec![workload],
+                    workloads: workloads.into_iter().collect(),
                     allow_anonymous: false,
                     subjects: BTreeSet::from([LOCAL_SUBJECT.into()]),
                 },
@@ -238,7 +246,11 @@ fn required_env(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Resu
         .with_context(|| format!("missing or empty environment variable {name}"))
 }
 
-fn upstream(urls: &[&str], key: String) -> Result<llm::Provider> {
+fn upstream(
+    urls: &[&str],
+    key: String,
+    catalog_auth: Option<nyro_provider::Auth>,
+) -> Result<llm::Provider> {
     ensure!(
         !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
         "invalid upstream api_key"
@@ -246,6 +258,10 @@ fn upstream(urls: &[&str], key: String) -> Result<llm::Provider> {
     let mut urls = urls.iter();
     let (origin, first) =
         llm::EndpointPath::split_url(urls.next().context("provider requires an endpoint")?)?;
+    ensure!(
+        catalog_auth.is_some() || !first.uses_backend_model(),
+        "custom Gemini api_base must name an upstream model"
+    );
     let kind = first.kind();
     let api = first.api();
     let mut endpoints = vec![first];
@@ -257,14 +273,30 @@ fn upstream(urls: &[&str], key: String) -> Result<llm::Provider> {
         );
         endpoints.push(path);
     }
+    let (api_key, auth) = match catalog_auth {
+        Some(nyro_provider::Auth::Bearer) => {
+            use nyro_authn::outbound::{KeyAuth, Kind, Location};
+            (
+                None,
+                Some(KeyAuth {
+                    kind: Kind::KeyAuth,
+                    location: Location::Header,
+                    name: "authorization".into(),
+                    prefix: Some("Bearer".into()),
+                    secret: key,
+                }),
+            )
+        }
+        _ => (Some(key), None),
+    };
     Ok(llm::Provider {
         kind,
         api,
         native_chat: true,
         base_url: origin,
         endpoints,
-        api_key: Some(key),
-        auth: None,
+        api_key,
+        auth,
         transport: Default::default(),
     })
 }

@@ -3121,6 +3121,7 @@ dependencies = [
  "nyro-balance",
  "nyro-limit",
  "nyro-protocol",
+ "percent-encoding",
  "rand 0.8.6",
  "reqwest 0.12.28",
  "serde",

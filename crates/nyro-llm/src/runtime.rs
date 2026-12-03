@@ -277,15 +277,19 @@ impl Runtime {
         model_id: &str,
         model: &'a config::Model,
         request: &Input,
-        downstream: ChatFormat,
+        endpoint: &endpoint::Endpoint,
     ) -> Result<Vec<Prepared<'a>>, Failure> {
+        let downstream = endpoint.format;
         let mut eligible = Vec::new();
         for backend in model.backends.iter().filter(|backend| backend.weight > 0) {
-            let provider = self
+            let Some(provider) = self
                 .providers
                 .get(&backend.provider)
                 .ok_or_else(Failure::upstream)?
-                .for_format(downstream);
+                .select(endpoint.workload, downstream)
+            else {
+                continue;
+            };
             let encoded = (|| {
                 if let Input::Native(request) = request
                     && provider.native_chat
@@ -429,8 +433,12 @@ impl Runtime {
                 .and_then(|id| self.models.get(id))
                 .is_some_and(|model| {
                     model.backends.iter().any(|backend| {
-                        let driver = self.providers[&backend.provider].for_format(endpoint.format);
-                        backend.weight > 0 && driver.native_chat && driver.format == endpoint.format
+                        backend.weight > 0
+                            && self.providers[&backend.provider]
+                                .select(workload, endpoint.format)
+                                .is_some_and(|driver| {
+                                    driver.native_chat && driver.format == endpoint.format
+                                })
                     })
                 });
         let request = if native {
@@ -521,8 +529,7 @@ impl Runtime {
                 "Concurrency limit reached",
             )
         })?);
-        let mut eligible =
-            self.prepare_backends(&public_model, model, &request, endpoint.format)?;
+        let mut eligible = self.prepare_backends(&public_model, model, &request, &endpoint)?;
         if cancellation.is_cancelled() {
             return Err(Failure::cancelled());
         }

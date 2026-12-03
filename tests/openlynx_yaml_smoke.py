@@ -59,6 +59,20 @@ def main():
                 assert status == 200 and response["model"] == model
                 assert request(base, "/console/")[0] == 404
                 assert request(base, "/console/api/v1/models")[0] == 404
+        for provider, model, variable in [
+            ("deepseek", "deepseek-flash", "DEEPSEEK_API_KEY"),
+            ("openai", "text-embedding-3-small", "OPENAI_API_KEY"),
+            ("anthropic", "claude-sonnet-4-6", "ANTHROPIC_API_KEY"),
+            ("google", "gemini-2.5-flash", "GOOGLE_API_KEY"),
+            ("openrouter", "openrouter/free", "OPENROUTER_API_KEY"),
+        ]:
+            listen = f"127.0.0.1:{port()}"
+            base = f"http://{listen}"
+            with process(root, provider, "--model", f"{provider}/{model}", "--listen", listen,
+                         env={**env, variable: "catalog-test-key"}):
+                wait_for(lambda: request(base, "/readyz")[0] == 200)
+                status, models = request(base, "/v1/models", token=default_key)
+                assert status == 200 and [m["id"] for m in models["data"]] == [model]
         assert not (profile / ".openlynx" / "openlynx.db").exists()
         upstream.shutdown()
     print("OpenLynx YAML and quick model gateway smoke passed")

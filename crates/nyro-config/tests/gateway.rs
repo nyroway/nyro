@@ -106,11 +106,35 @@ fn explicit_upstream_urls_reject_credentials_fragments_and_incomplete_paths() {
         "https://example.test/messages#private",
         "https://example.test/xresponses",
         "https://example.test:0/messages",
+        "https://example.test/v1beta/models/:generateContent",
+        "https://example.test/v1beta/models/m%2Fnext:generateContent",
+        "https://example.test/v1beta/models/m:streamGenerateContent",
+        "https://example.test/v1beta/models/m:generateContent?%61lt=sse",
     ] {
         let err = nyro_llm::config::EndpointPath::split_url(url)
             .err()
             .expect("invalid URL");
         assert!(!err.to_string().contains("private"));
+    }
+}
+
+#[test]
+fn gemini_catalog_uses_a_valid_backend_name_and_custom_urls_pin_the_target() {
+    for name in ["..", "org/model", "m%2Fnext", "m?alt=sse"] {
+        let id = format!("google/{name}");
+        let config = Config::from_model(id, None, |_| Some("upstream-key".into())).unwrap();
+        assert!(
+            config.compile(|| Ok("client-key".into())).is_err(),
+            "{name}"
+        );
+    }
+    let yaml = "models: [{id: openlynx/team/alias, api_base: 'https://example.test/models/fixed:generateContent', api_key: key}]";
+    assert!(load(yaml).is_ok());
+    for template in ["{model}", "%7Bmodel%7D"] {
+        let err = load(&yaml.replace("models/fixed:", &format!("models/{template}:")))
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains("upstream model"));
     }
 }
 
@@ -230,4 +254,35 @@ fn quick_model_errors_reject_invalid_sources_and_never_substitute_a_different_ke
     .err()
     .unwrap();
     assert!(err.to_string().contains("OPENLYNX_API_KEY"));
+}
+
+#[test]
+fn builtin_models_use_the_catalog_key_and_keep_workloads_independent() {
+    use nyro_llm::Workload::{Chat, Embedding};
+    for (id, variable, workloads) in [
+        ("openai/future", "OPENAI_API_KEY", &[Chat, Embedding][..]),
+        ("anthropic/new-claude", "ANTHROPIC_API_KEY", &[Chat][..]),
+        (
+            "google/new-gemini",
+            "GOOGLE_API_KEY",
+            &[Chat, Embedding][..],
+        ),
+        (
+            "openrouter/acme/new-model",
+            "OPENROUTER_API_KEY",
+            &[Chat, Embedding][..],
+        ),
+    ] {
+        let config = Config::from_model(id.into(), None, |name| {
+            assert_eq!(name, variable);
+            Some("vendor-secret".into())
+        })
+        .unwrap()
+        .compile(|| Ok("client-key".into()))
+        .unwrap();
+        let (_, public) = id.split_once('/').unwrap();
+        let model = &config.llm.models[public];
+        assert_eq!(model.workloads, workloads);
+        assert_eq!(model.backends[0].upstream_model, public);
+    }
 }

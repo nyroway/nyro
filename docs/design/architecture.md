@@ -34,7 +34,7 @@ crates/
 
 旧 `nyro-core`、`src-server`、`src-tauri` 和 WebUI 尚有独立消费者。本轮资源/同步调整只切换根源码入口，不切换已发布桌面或 Server，也不改写其数据库。后续迁移差异继续由 [rust-migration-gaps.md](rust-migration-gaps.md) 跟踪；整体切换验收完成后删除该临时清单，不归档。
 
-认证与授权分别由 `nyro-authn` 和 `nyro-authz` 实现。`nyro-provider` 保存固定版本的厂商元数据及端点定义，配置模块按厂商 ID 查找。`nyro-llm` 负责协议选择和实际 HTTP 调用。
+认证与授权分别由 `nyro-authn` 和 `nyro-authz` 实现。`nyro-provider` 保存固定版本的厂商目录和各厂商的端点、凭证规则。`nyro-config` 从目录或用户的完整端点编译运行配置。`nyro-llm` 按请求类型选择聊天或向量端点，聊天请求优先匹配客户端协议，同一厂商的多个协议共用连接池。[内置厂商与协议](../standalone/rust-serve_CN.md#内置厂商)
 
 ```mermaid
 flowchart TD

@@ -46,7 +46,7 @@ pub struct Provider {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<OpenAiApi>,
     pub base_url: String,
-    /// Explicit protocol paths on this origin. The first is the conversion fallback.
+    /// Explicit protocol paths on this origin. The first for each workload is its conversion fallback.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endpoints: Vec<EndpointPath>,
     #[serde(default)]
@@ -302,10 +302,9 @@ impl Config {
                 && (first.kind() != provider.kind
                     || first.api().unwrap_or_default() != provider.api.unwrap_or_default()
                     || provider.endpoints.iter().enumerate().any(|(i, path)| {
-                        path.workload() != first.workload()
-                            || provider.endpoints[..i]
-                                .iter()
-                                .any(|other| other.format() == path.format())
+                        provider.endpoints[..i].iter().any(|other| {
+                            other.workload() == path.workload() && other.format() == path.format()
+                        })
                     }))
             {
                 return Err(ConfigError::InvalidProviderApi {
@@ -395,31 +394,32 @@ impl Config {
                     return Err(ConfigError::EmptyUpstreamModel { model: id.clone() });
                 }
                 let kind = provider.kind;
-                if let Some(endpoint) = provider.endpoints.first()
-                    && model
-                        .workloads
+                let supports = |workload| {
+                    if provider.endpoints.is_empty() {
+                        workload == Workload::Chat
+                            || (kind == ProviderKind::Openai
+                                && provider.api != Some(OpenAiApi::Responses))
+                    } else {
+                        provider
+                            .endpoints
+                            .iter()
+                            .any(|path| path.workload() == workload)
+                    }
+                };
+                if !model.workloads.iter().copied().all(supports) {
+                    return Err(ConfigError::UnsupportedWorkload { model: id.clone() });
+                }
+                if (provider.endpoints.is_empty() && kind == ProviderKind::Gemini)
+                    || provider
+                        .endpoints
                         .iter()
-                        .any(|workload| *workload != endpoint.workload())
+                        .any(EndpointPath::uses_backend_model)
                 {
-                    return Err(ConfigError::UnsupportedWorkload { model: id.clone() });
-                }
-                if (kind != ProviderKind::Openai || provider.api == Some(OpenAiApi::Responses))
-                    && model.workloads.contains(&Workload::Embedding)
-                {
-                    return Err(ConfigError::UnsupportedWorkload { model: id.clone() });
-                }
-                if kind == ProviderKind::Gemini {
                     let name = backend
                         .upstream_model
                         .strip_prefix("models/")
                         .unwrap_or(&backend.upstream_model);
-                    if name.is_empty()
-                        || name == "."
-                        || name == ".."
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                    {
+                    if !endpoint::valid_gemini_model(name) {
                         return Err(ConfigError::InvalidGeminiModel { model: id.clone() });
                     }
                 }

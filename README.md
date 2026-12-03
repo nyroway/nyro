@@ -43,7 +43,7 @@ Claude Code · Codex CLI · Gemini CLI · OpenCode
 
 Nyro ships as a **desktop app** (macOS / Windows / Linux) and a **standalone server binary** for headless and self-hosted deployments.
 
-Build the experimental personal gateway with `cargo build -p nyro --bin openlynx`. With `DEEPSEEK_API_KEY` set, run `openlynx --model deepseek/deepseek-flash` to serve one model at `127.0.0.1:19530`. Use `openlynx --config gateway.yaml` to configure several models or supply your own client keys. [Startup and client keys](docs/standalone/rust-serve.md#single-model-quick-start) · [YAML example](docs/standalone/openlynx.yaml)
+Build the experimental personal gateway with `cargo build -p nyro --bin openlynx`. With `DEEPSEEK_API_KEY` set, run `openlynx --model deepseek/deepseek-flash` to serve one model at `127.0.0.1:19530`. Use `openlynx --config gateway.yaml` to configure several models or supply your own client keys. [Startup and client keys](docs/standalone/rust-serve.md#single-model-quick-start) · [Built-in providers](docs/standalone/rust-serve.md#built-in-providers) · [YAML example](docs/standalone/openlynx.yaml)
 
 The resource-based gateway serves LLM and MCP traffic with `openlynx proxy --config resources.yaml`. [Rust proxy guide](docs/standalone/rust-proxy.md)
 

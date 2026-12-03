@@ -94,7 +94,7 @@ impl Counters {
             ("cache_creation_input_tokens", &mut next.created),
             ("cache_read_input_tokens", &mut next.read),
         ] {
-            match value.get(name) {
+            match value.get(name).filter(|v| !v.is_null()) {
                 Some(value) => {
                     let count = value.as_u64().ok_or_else(Failure::upstream)?;
                     if count < *counter {
@@ -102,13 +102,13 @@ impl Counters {
                     }
                     *counter = count;
                 }
-                None if initial && matches!(name, "input_tokens" | "output_tokens") => {
+                None if name == "output_tokens" || (initial && name == "input_tokens") => {
                     return Err(Failure::upstream());
                 }
                 None => {}
             }
         }
-        if let Some(value) = value.get("cache_creation") {
+        if let Some(value) = value.get("cache_creation").filter(|v| !v.is_null()) {
             let five = value
                 .get("ephemeral_5m_input_tokens")
                 .and_then(Value::as_u64)
@@ -242,7 +242,6 @@ impl StreamDecoder {
                     || !delta.is_object()
                     || !optional_string(&delta["stop_reason"])
                     || !optional_string(&delta["stop_sequence"])
-                    || value["usage"]["output_tokens"].as_u64().is_none()
                 {
                     return Err(Failure::upstream());
                 }
