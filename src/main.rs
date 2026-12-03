@@ -1,4 +1,5 @@
 mod bootstrap;
+mod client_key;
 mod control;
 mod gateway;
 mod http;
@@ -15,7 +16,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the control plane; use --enable-proxy for an embedded gateway.
+    /// Serve a personal gateway from YAML or start a database-backed control plane.
     Serve(serve::Options),
     /// Run the data plane from a startup file or a remote control plane.
     Proxy(serve::ProxyOptions),

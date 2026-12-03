@@ -47,10 +47,13 @@ pub(crate) struct ProxyOptions {
 }
 #[derive(Args)]
 pub(crate) struct Options {
+    /// Read a personal gateway YAML file once and serve the model API.
+    #[arg(short, long, conflicts_with_all = ["database", "postgres_url_file", "admin_token_file", "admin_listen", "enable_proxy", "sync_listen", "sync_token_file"])]
+    config: Option<PathBuf>,
     #[arg(
         long,
         env = "NYRO_DATABASE",
-        required_unless_present = "postgres_url_file",
+        required_unless_present_any = ["postgres_url_file", "config"],
         conflicts_with = "postgres_url_file"
     )]
     database: Option<PathBuf>,
@@ -58,8 +61,12 @@ pub(crate) struct Options {
     postgres_url_file: Option<PathBuf>,
     #[arg(long, env = "NYRO_ADMIN_LISTEN", default_value = "127.0.0.1:19531")]
     admin_listen: SocketAddr,
-    #[arg(long, env = "NYRO_ADMIN_TOKEN_FILE")]
-    admin_token_file: PathBuf,
+    #[arg(
+        long,
+        env = "NYRO_ADMIN_TOKEN_FILE",
+        required_unless_present = "config"
+    )]
+    admin_token_file: Option<PathBuf>,
     /// Run an embedded gateway using the same snapshot/application contract as remote nodes.
     #[arg(long, env = "NYRO_ENABLE_PROXY", default_value_t = false)]
     enable_proxy: bool,
@@ -184,17 +191,56 @@ async fn finish(
     Ok(())
 }
 pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
-    let application = Arc::new(Application::new(options.data.concurrency)?);
+    let source = match (options.config, options.server) {
+        (Some(path), None) => Source::Resources(path),
+        (None, Some(server)) => Source::Remote {
+            server,
+            node: options.node_id.context("Node ID required")?,
+            token_file: options.sync_token_file.context("Sync token required")?,
+        },
+        _ => anyhow::bail!("Exactly one configuration source is required"),
+    };
+    run_gateway(options.data, source).await
+}
+
+enum Source {
+    File(PathBuf),
+    Resources(PathBuf),
+    Remote {
+        server: String,
+        node: String,
+        token_file: PathBuf,
+    },
+}
+
+async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
+    let application = Arc::new(Application::new(data.concurrency)?);
     let host = Arc::new(Host::new(Default::default()));
     let stop = CancellationToken::new();
     let tracker = TaskTracker::new();
-    let tcp = tokio::net::TcpListener::bind(options.data.listen)
+    let tcp = tokio::net::TcpListener::bind(data.listen)
         .await
         .context("Could not bind proxy listener")?;
-    let sync = match (&options.config, &options.server) {
-        (Some(path), None) => {
+    let sync = match source {
+        Source::File(path) => {
+            use nyro_config::gateway::{Config, MAX_CONFIG_BYTES};
+            let config = Config::from_yaml(&read_file(&path, MAX_CONFIG_BYTES)?)?;
+            let compiled = config.compile(crate::client_key::load_default)?;
+            crate::bootstrap::activate(
+                &host,
+                nyro_kernel::Candidate {
+                    version: "openlynx-file".into(),
+                    fingerprint: None,
+                    value: application.runtime(compiled)?,
+                    components: vec![],
+                },
+            )
+            .await?;
+            None
+        }
+        Source::Resources(path) => {
             let resources = nyro_config::resources::Resources::from_yaml(&read_file(
-                path,
+                &path,
                 nyro_control::MAX_CONFIG_BYTES,
             )?)?;
             application
@@ -203,8 +249,11 @@ pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
                 .map_err(|_| anyhow::anyhow!("Could not activate resource configuration"))?;
             None
         }
-        (None, Some(server)) => {
-            let node = options.node_id.as_deref().unwrap_or("");
+        Source::Remote {
+            server,
+            node,
+            token_file,
+        } => {
             anyhow::ensure!(
                 (1..=128).contains(&node.len())
                     && node
@@ -212,24 +261,15 @@ pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
                         .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
                 "Invalid node ID"
             );
-            let client = nyro_sync::HttpClient::<Snapshot>::new(
-                server,
-                &token(
-                    options
-                        .sync_token_file
-                        .as_deref()
-                        .context("Sync token required")?,
-                )?,
-            )?;
+            let client = nyro_sync::HttpClient::<Snapshot>::new(&server, &token(&token_file)?)?;
             Some(follow(
                 client,
-                node.into(),
+                node,
                 application,
                 host.clone(),
                 stop.clone(),
             ))
         }
-        _ => anyhow::bail!("Exactly one configuration source is required"),
     };
     let mut tasks = tokio::task::JoinSet::new();
     listener(
@@ -238,10 +278,13 @@ pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
         http::router(host.clone(), tracker.clone()),
         stop.clone(),
     );
-    tracing::info!(target: "nyro::serve", listen = %options.data.listen, "Proxy listener started; /readyz reports active configuration");
+    tracing::info!(target: "nyro::serve", listen = %data.listen, "Proxy listener started; /readyz reports active configuration");
     finish(tasks, sync, stop, Some(host), None, tracker).await
 }
 pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
+    if let Some(path) = options.config {
+        return run_gateway(options.data, Source::File(path)).await;
+    }
     anyhow::ensure!(
         options.admin_listen.ip().is_loopback(),
         "Admin listener must use loopback"
@@ -252,7 +295,12 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
             "Sync listener must use loopback behind an HTTPS reverse proxy"
         );
     }
-    let admin_token = token(&options.admin_token_file)?;
+    let admin_token = token(
+        options
+            .admin_token_file
+            .as_deref()
+            .context("Admin token required")?,
+    )?;
     let sync_token = options.sync_token_file.as_deref().map(token).transpose()?;
     anyhow::ensure!(
         sync_token.as_ref() != Some(&admin_token),
@@ -333,6 +381,38 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    #[test]
+    fn yaml_serve_uses_one_listener_and_conflicts_with_control_plane_options() {
+        let cli =
+            crate::Cli::try_parse_from(["openlynx", "serve", "--config", "gateway.yaml"]).unwrap();
+        let crate::Command::Serve(options) = cli.command else {
+            panic!()
+        };
+        assert_eq!(options.data.listen.to_string(), "127.0.0.1:19530");
+        for args in [
+            vec!["--database", "other.db"],
+            vec!["--postgres-url-file", "url"],
+            vec!["--admin-listen", "127.0.0.1:19531"],
+            vec!["--admin-token-file", "token"],
+            vec!["--enable-proxy"],
+            vec![
+                "--sync-listen",
+                "127.0.0.1:19532",
+                "--sync-token-file",
+                "token",
+            ],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from(
+                    ["openlynx", "serve", "--config", "gateway.yaml"]
+                        .into_iter()
+                        .chain(args)
+                )
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn serve_is_control_only_by_default_and_proxy_requires_one_source() {
         let cli = crate::Cli::try_parse_from([

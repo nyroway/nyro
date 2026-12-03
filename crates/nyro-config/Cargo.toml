@@ -6,6 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+nyro-provider = { path = "../nyro-provider" }
 nyro-mcp = { path = "../nyro-mcp" }
 nyro-llm = { path = "../nyro-llm" }
 nyro-limit = { path = "../nyro-limit" }
@@ -13,6 +15,7 @@ nyro-authn = { path = "../nyro-authn" }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml = "0.9"
+serde_path_to_error = "0.1"
 sha2 = "0.10"
 thiserror.workspace = true
 

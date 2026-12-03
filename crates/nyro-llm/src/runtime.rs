@@ -21,7 +21,7 @@ use crate::{
     health::{BackendHealth, HealthRegistry},
     ingress::body::{self, Outcome},
     observation::{self, RequestObservation},
-    provider::Driver,
+    provider::{Driver, Drivers},
     router,
 };
 
@@ -43,6 +43,8 @@ pub struct SharedResources {
 /// Resource policies supplied by composition, independent of wire protocol configuration.
 #[derive(Clone, Default)]
 pub struct Policies {
+    /// Require a client identity at ingress, including for model discovery.
+    pub require_client_key: bool,
     pub registry: nyro_limit::token::Registry,
     pub models: BTreeMap<String, nyro_limit::token::Policy>,
     pub consumers: BTreeMap<String, nyro_limit::token::Policy>,
@@ -77,7 +79,7 @@ pub struct Runtime {
     policies: Policies,
     routing: BTreeMap<String, router::BoundRouting>,
     models: BTreeMap<String, config::Model>,
-    providers: BTreeMap<String, Driver>,
+    providers: BTreeMap<String, Drivers>,
     keys: Arc<dyn Authenticator>,
     authorizer: Authorizer,
     limit: ConcurrencyLimit,
@@ -149,7 +151,7 @@ impl Runtime {
         let providers = config
             .providers
             .iter()
-            .map(|(id, provider)| Driver::new(provider).map(|driver| (id.clone(), driver)))
+            .map(|(id, provider)| Drivers::new(provider).map(|drivers| (id.clone(), drivers)))
             .collect::<Result<_, _>>()?;
         let grants = config
             .models
@@ -282,7 +284,8 @@ impl Runtime {
             let provider = self
                 .providers
                 .get(&backend.provider)
-                .ok_or_else(Failure::upstream)?;
+                .ok_or_else(Failure::upstream)?
+                .for_format(downstream);
             let encoded = (|| {
                 if let Input::Native(request) = request
                     && provider.native_chat
@@ -335,13 +338,17 @@ impl Runtime {
         kind: config::ProviderKind,
         headers: &HeaderMap,
     ) -> Result<Option<Identity>, Failure> {
-        endpoint::credential(kind, headers)?
+        let identity = endpoint::credential(kind, headers)?
             .map(|secret| {
                 self.keys
                     .authenticate(secret)
                     .map_err(|_| Failure::unauthorized())
             })
-            .transpose()
+            .transpose()?;
+        if self.policies.require_client_key && identity.is_none() {
+            return Err(Failure::unauthorized());
+        }
+        Ok(identity)
     }
 
     fn list_models(&self, request: &HttpRequest<Body>) -> Result<HttpResponse<Body>, Failure> {
@@ -387,6 +394,11 @@ impl Runtime {
             return self.list_models(&request);
         }
         let endpoint = endpoint::Endpoint::parse(request.uri(), request.method())?;
+        let identity = if self.policies.require_client_key {
+            self.authenticate(endpoint.kind, request.headers())?
+        } else {
+            None
+        };
         let workload = endpoint.workload;
         exchange.observation.protocol = observation::protocol(endpoint.format, workload);
         exchange.observation.workload = match workload {
@@ -417,9 +429,8 @@ impl Runtime {
                 .and_then(|id| self.models.get(id))
                 .is_some_and(|model| {
                     model.backends.iter().any(|backend| {
-                        backend.weight > 0
-                            && self.providers[&backend.provider].native_chat
-                            && self.providers[&backend.provider].format == endpoint.format
+                        let driver = self.providers[&backend.provider].for_format(endpoint.format);
+                        backend.weight > 0 && driver.native_chat && driver.format == endpoint.format
                     })
                 });
         let request = if native {
@@ -446,6 +457,7 @@ impl Runtime {
         let resolved = Resolved {
             request,
             endpoint,
+            identity,
             headers: parts.headers,
         };
         tokio::time::timeout_at(
@@ -467,6 +479,7 @@ impl Runtime {
             request,
             endpoint,
             headers,
+            identity,
         } = resolved;
         let workload = endpoint.workload;
         let public_model = request.model().to_owned();
@@ -479,8 +492,8 @@ impl Runtime {
         if !model.workloads.contains(&workload) {
             return Err(Failure::invalid("Model does not support this workload"));
         }
-        let identity = if model.allow_anonymous {
-            None
+        let identity = if identity.is_some() || model.allow_anonymous {
+            identity
         } else {
             self.authenticate(endpoint.kind, &headers)?
         };
@@ -697,6 +710,7 @@ struct Prepared<'a> {
 struct Resolved {
     request: Input,
     endpoint: endpoint::Endpoint,
+    identity: Option<Identity>,
     headers: HeaderMap,
 }
 

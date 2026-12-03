@@ -1,8 +1,32 @@
-# Rust 控制面
+# Rust 网关与控制面
 
 [English](rust-serve.md)
 
-根 `openlynx` 二进制支持以下部署：
+## 个人 YAML 网关
+
+将以下内容保存为 `gateway.yaml`，即可通过上游的完整 Messages 端点提供自定义模型。
+
+```yaml
+models:
+  - id: openlynx/my-chat
+    api_base: https://llm.example.com/gateway/v1/messages
+    api_key: env.MY_CHAT_API_KEY
+```
+
+设置 `MY_CHAT_API_KEY` 后运行 `openlynx serve --config gateway.yaml`。网关在启动时读取一次文件，默认监听 `127.0.0.1:19530`，可用 `--listen` 指定地址。该模式提供模型与健康检查接口，控制台和管理路径返回 404。
+
+省略 `keys` 或填写 `[]` 时，网关创建或复用 `~/.openlynx/client.key`，客户端使用文件中的密钥。Unix 上新文件的权限为 `0600`，Windows 上通过访问控制列表将访问权限限定给当前用户。也可以在 `keys` 中为每个客户端密钥填写 `id` 和 `key`，每个有效密钥都能调用所有已配置模型。完整写成 `env.MY_CHAT_API_KEY` 的值在启动时从环境变量读取，变量缺失或为空会导致启动失败。
+
+```sh
+curl http://127.0.0.1:19530/v1/models \
+  -H "Authorization: Bearer $(cat ~/.openlynx/client.key)"
+```
+
+客户端使用的模型名为 `my-chat`。无前缀的 `my-chat` 也是自定义模型。两种写法都需要填写完整 `api_base`，路径末尾支持 `/chat/completions`、`/responses`、`/messages` 或 `/embeddings`。网关保留 URL 的路径前缀和查询参数。解析后的公开模型名必须唯一。
+
+使用内置 DeepSeek 时，在 `providers` 中填写 `id: deepseek` 和 `api_key`，模型写为 `deepseek/deepseek-flash`。只有第一个斜线用于分隔命名空间。Chat Completions、Responses 和 Messages 客户端会分别使用对应的原生上游接口。可填写内置目录中尚未收录的模型名。[完整 YAML 示例](openlynx.yaml)
+
+## 资源配置版部署
 
 | 命令 | 配置来源 | 角色 |
 |---|---|---|
@@ -11,7 +35,7 @@
 | `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | SQLite + memory 同步 | 控制面和数据面 |
 | `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP 完整快照 | 远程数据面 |
 
-`serve` 默认不监听代理端口，需显式提供 `--enable-proxy` / `NYRO_ENABLE_PROXY=true`。不提供 `--disable-proxy`。新数据库以合法空资源启动，无需种子文件或发布操作。旧草稿／快照数据库和旧资源文件格式不兼容，会被拒绝；应使用新的独立数据库。已发布桌面／服务端数据库不受影响，也不自动迁移。
+使用数据库的 `serve` 通过 `--enable-proxy` 或 `NYRO_ENABLE_PROXY=true` 开启代理监听。新数据库以合法空资源启动，无需种子文件或发布操作。旧草稿／快照数据库和旧资源文件格式不兼容，会被拒绝；应使用新的独立数据库。已发布桌面／服务端数据库不受影响，也不自动迁移。
 
 ## 启动
 

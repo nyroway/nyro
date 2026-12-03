@@ -27,27 +27,33 @@ impl Application {
         snapshot: &nyro_config::compile::Snapshot,
     ) -> anyhow::Result<Candidate<GatewayRuntime>> {
         let compiled = snapshot.compile(&self.limits, self.pools.clone())?;
-        let keys = Arc::new(compiled.keys);
         Ok(Candidate {
             version: "resources-v1".into(),
             fingerprint: Some(nyro_sync::fingerprint(snapshot)?),
-            value: GatewayRuntime {
-                llm: LlmRuntime::with_policies(
-                    compiled.llm,
-                    keys.clone(),
-                    self.concurrency.clone(),
-                    compiled.options,
-                    self.llm.clone(),
-                    compiled.llm_policies,
-                )?,
-                mcp: nyro_mcp::Runtime::with_policies(
-                    compiled.mcp,
-                    keys,
-                    self.concurrency.clone(),
-                    compiled.mcp_policies,
-                )?,
-            },
+            value: self.runtime(compiled)?,
             components: vec![],
+        })
+    }
+    pub(crate) fn runtime(
+        &self,
+        compiled: nyro_config::compile::Compiled,
+    ) -> anyhow::Result<GatewayRuntime> {
+        let keys = Arc::new(compiled.keys);
+        Ok(GatewayRuntime {
+            llm: LlmRuntime::with_policies(
+                compiled.llm,
+                keys.clone(),
+                self.concurrency.clone(),
+                compiled.options,
+                self.llm.clone(),
+                compiled.llm_policies,
+            )?,
+            mcp: nyro_mcp::Runtime::with_policies(
+                compiled.mcp,
+                keys,
+                self.concurrency.clone(),
+                compiled.mcp_policies,
+            )?,
         })
     }
     pub(crate) async fn apply(
@@ -58,15 +64,24 @@ impl Application {
         let candidate = self
             .candidate(snapshot)
             .map_err(|_| nyro_sync::ApplyError::Rejected("invalid_config"))?;
-        host.activate(
-            candidate,
-            Context {
-                deadline: Instant::now() + Duration::from_secs(10),
-                cancellation: CancellationToken::new(),
-            },
-        )
-        .await
-        .map_err(|_| nyro_sync::ApplyError::Retry("activation_failed"))?;
+        activate(host, candidate)
+            .await
+            .map_err(|_| nyro_sync::ApplyError::Retry("activation_failed"))?;
         Ok(())
     }
+}
+
+pub(crate) async fn activate(
+    host: &Host<GatewayRuntime>,
+    candidate: Candidate<GatewayRuntime>,
+) -> anyhow::Result<()> {
+    host.activate(
+        candidate,
+        Context {
+            deadline: Instant::now() + Duration::from_secs(10),
+            cancellation: CancellationToken::new(),
+        },
+    )
+    .await?;
+    Ok(())
 }

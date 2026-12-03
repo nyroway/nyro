@@ -5,7 +5,7 @@ Nyro 采用微内核与可组合模块。`nyro-kernel` 只管理代际生命周�
 ## 目录与职责
 
 ```text
-Cargo.toml                 # 根 nyro 二进制及 workspace
+Cargo.toml                 # nyro 根包、openlynx 二进制及 workspace
 src/
   main.rs                  # proxy / serve 命令分派
   serve.rs                 # 启动设置、监听、同步任务和退出
@@ -15,7 +15,8 @@ src/
   control.rs               # 管理 HTTP、写入任务、快照分发
 crates/
   nyro-kernel/             # 候选、Host、Generation、Lease、退役
-  nyro-config/             # 四类公共资源、校验及应用配置编译
+  nyro-config/             # 个人 YAML 与资源快照的校验及运行配置编译
+  nyro-provider/           # 内置厂商目录、模型元数据和支持的端点
   nyro-authn/              # Credential → Identity；出站 key-auth
   nyro-authz/              # Identity / action / resource 授权
   nyro-balance/            # 可复用选择算法和状态，不感知业务
@@ -33,7 +34,7 @@ crates/
 
 旧 `nyro-core`、`src-server`、`src-tauri` 和 WebUI 尚有独立消费者。本轮资源/同步调整只切换根源码入口，不切换已发布桌面或 Server，也不改写其数据库。后续迁移差异继续由 [rust-migration-gaps.md](rust-migration-gaps.md) 跟踪；整体切换验收完成后删除该临时清单，不归档。
 
-`nyro-security` 已由 `nyro-authn` 和 `nyro-authz` 替代，不保留空兼容包。Provider 暂留 `nyro-llm` 内部，不增加 provider 或 llm-runtime crate。
+认证与授权分别由 `nyro-authn` 和 `nyro-authz` 实现。`nyro-provider` 保存固定版本的厂商元数据及端点定义，配置模块按厂商 ID 查找。`nyro-llm` 负责协议选择和实际 HTTP 调用。
 
 ```mermaid
 flowchart TD
@@ -45,6 +46,7 @@ flowchart TD
     src --> mcp[nyro-mcp]
     control --> config
     config --> llm
+    config --> provider[nyro-provider]
     config --> mcp
     llm --> protocol[nyro-protocol]
     llm --> authn[nyro-authn]
@@ -62,16 +64,17 @@ flowchart TD
 
 ## 启动与运行资源
 
-启动设置来自 CLI/环境变量；运行配置顶层为 `version: 1`、`upstreams`、`models`、`mcps`、`consumers`。
+启动设置来自 CLI 和环境变量。个人网关的 YAML 接受 `providers`、`models`、`keys`，自定义模型只需 `models`。下表中的资源配置版使用 `version: 1`、`upstreams`、`models`、`mcps`、`consumers`。
 
 | 入口 | 行为 |
 |---|---|
+| `openlynx serve --config …` | 个人网关，启动时读取模型和客户端密钥，然后在一个端口提供推理和模型列表 |
 | `openlynx proxy --config …` | 仅数据面；启动读一次文件 |
 | `openlynx proxy --server …` | 仅数据面；HTTP 长轮询接收完整快照 |
-| `openlynx serve` | 仅控制面；SQLite/Postgres 保存资源 |
+| `openlynx serve --database …` 或 `--postgres-url-file …` | 仅控制面，SQLite/Postgres 保存资源 |
 | `openlynx serve --enable-proxy` | 控制面与数据面；通过 memory 共用应用循环 |
 
-文件模式没有 SIGHUP、watch 或隐式重载。`serve` 不接收种子配置文件；新库可用空资源启动，管理 API 保存即分发，没有草稿与发布操作。
+两种文件模式均在启动时读取配置。使用数据库的控制面可用空资源启动，管理 API 保存成功即分发。
 
 `upstreams` 是连接和选择池，`models` 与 `mcps` 是公开业务资源，`consumers` 是调用身份。LLM 模型 ID 是请求中的逻辑模型名；MCP ID 决定 `/mcp/{id}`。显示 `name` 与公开 ID 分离。上游目标模型名属于 target。出站认证与 Consumer 凭证分离。
 

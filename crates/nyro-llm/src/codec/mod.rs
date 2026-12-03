@@ -79,3 +79,18 @@ pub(crate) enum ChatFormat {
     Anthropic,
     Gemini,
 }
+
+impl ChatFormat {
+    pub(crate) fn for_provider(
+        kind: crate::config::ProviderKind,
+        api: Option<crate::config::OpenAiApi>,
+    ) -> Self {
+        use crate::config::{OpenAiApi, ProviderKind};
+        match kind {
+            ProviderKind::Openai if api == Some(OpenAiApi::Responses) => Self::OpenAiResponses,
+            ProviderKind::Openai => Self::OpenAiChat,
+            ProviderKind::Anthropic => Self::Anthropic,
+            ProviderKind::Gemini => Self::Gemini,
+        }
+    }
+}

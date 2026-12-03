@@ -305,6 +305,7 @@ fn provider(target: &Target) -> Result<llm::Provider, Error> {
         Protocol::GeminiGenerateContent => (llm::ProviderKind::Gemini, None),
     };
     Ok(llm::Provider {
+        endpoints: vec![],
         kind,
         api,
         native_chat: true,

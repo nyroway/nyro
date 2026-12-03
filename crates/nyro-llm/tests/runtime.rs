@@ -79,6 +79,7 @@ fn runtime(upstream: &Upstream, limit: ConcurrencyLimit, options: Options) -> Ru
         providers: BTreeMap::from([(
             "upstream".into(),
             config::Provider {
+                endpoints: vec![],
                 auth: None,
                 transport: Default::default(),
                 native_chat: false,

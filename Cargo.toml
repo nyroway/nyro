@@ -30,16 +30,23 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 http-body = "1"
+tempfile = "3"
+rand = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-tempfile = "3"
 async-trait.workspace = true
 tower = { version = "0.5", features = ["util"] }
 
 [workspace]
 resolver = "2"
-members = ["crates/nyro-mcp", "crates/nyro-control", "crates/nyro-protocol", "crates/nyro-authn", "crates/nyro-authz", "crates/nyro-balance", "crates/nyro-sync", "crates/nyro-limit", "crates/nyro-llm", "crates/nyro-config", "crates/nyro-kernel", "crates/nyro-core", "crates/nyro-tools", "src-tauri", "src-server"]
+members = ["crates/nyro-mcp", "crates/nyro-control", "crates/nyro-protocol", "crates/nyro-provider", "crates/nyro-authn", "crates/nyro-authz", "crates/nyro-balance", "crates/nyro-sync", "crates/nyro-limit", "crates/nyro-llm", "crates/nyro-config", "crates/nyro-kernel", "crates/nyro-core", "crates/nyro-tools", "src-tauri", "src-server"]
 
 [workspace.package]
 version = "1.8.3"

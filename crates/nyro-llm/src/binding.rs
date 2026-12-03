@@ -11,6 +11,7 @@ pub(crate) struct BackendKey {
     api: OpenAiApi,
     native_chat: bool,
     base_url: String,
+    endpoints: Vec<crate::config::EndpointPath>,
     api_key: Option<String>,
     auth: Option<String>,
     proxy_url: Option<String>,
@@ -34,6 +35,7 @@ impl BackendKey {
             api: provider.api.unwrap_or_default(),
             native_chat: provider.native_chat,
             base_url: base.into(),
+            endpoints: provider.endpoints.clone(),
             api_key: provider.api_key.clone(),
             auth: provider
                 .auth

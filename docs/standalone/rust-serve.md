@@ -1,8 +1,32 @@
-# Rust control plane
+# Rust gateway and control plane
 
 [中文](rust-serve_CN.md)
 
-The root `openlynx` binary supports three deployments:
+## Personal YAML gateway
+
+Save this as `gateway.yaml` to expose a custom model through a complete upstream Messages endpoint.
+
+```yaml
+models:
+  - id: openlynx/my-chat
+    api_base: https://llm.example.com/gateway/v1/messages
+    api_key: env.MY_CHAT_API_KEY
+```
+
+Set `MY_CHAT_API_KEY` and run `openlynx serve --config gateway.yaml`. The gateway reads the file once and binds to `127.0.0.1:19530`. Use `--listen` to change the address. This mode serves the model API and health endpoints. Console and management paths return 404.
+
+With `keys` omitted or set to `[]`, the gateway creates or reuses `~/.openlynx/client.key`. Use its contents as the client credential. The generated file has mode `0600` on Unix and an owner-only access control list on Windows. To supply keys explicitly, use entries with `id` and `key` under `keys`. Every listed key can use every configured model. A whole scalar such as `env.MY_CHAT_API_KEY` reads that environment variable at startup. Missing or empty references fail startup.
+
+```sh
+curl http://127.0.0.1:19530/v1/models \
+  -H "Authorization: Bearer $(cat ~/.openlynx/client.key)"
+```
+
+Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. For either form, supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages` or `/embeddings`. The gateway preserves the URL prefix and query. Distinct configured IDs must resolve to distinct public names.
+
+For built-in DeepSeek, declare `id: deepseek` and its `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash`. Only the first slash separates the namespace. Chat Completions, Responses and Messages clients use the matching upstream API. Model names may be newer than the bundled catalog. [Complete YAML example](openlynx.yaml)
+
+## Resource-based deployments
 
 | Command | Configuration source | Role |
 |---|---|---|
@@ -11,7 +35,7 @@ The root `openlynx` binary supports three deployments:
 | `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | Dedicated SQLite + memory sync | Control and data plane |
 | `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP full snapshots | Remote data plane |
 
-`serve` does not open a proxy listener unless `--enable-proxy` / `NYRO_ENABLE_PROXY=true` is supplied. There is no `--disable-proxy`. A new database starts with empty valid resources; no seed file or explicit publish step is needed. The old draft/snapshot database and old file structure are incompatible and refused. Use a new dedicated database. Released desktop/server stores are independent and are not migrated.
+Database-backed `serve` opens a proxy listener when `--enable-proxy` / `NYRO_ENABLE_PROXY=true` is supplied. A new database starts with empty valid resources; no seed file or explicit publish step is needed. The old draft/snapshot database and old file structure are incompatible and refused. Use a new dedicated database. Released desktop/server stores are independent and are not migrated.
 
 ## Startup
 
