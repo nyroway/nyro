@@ -3,7 +3,7 @@
 pub struct Provider {
     pub id: &'static str,
     pub name: &'static str,
-    pub key_env: &'static str,
+    pub key_env: Option<&'static str>,
     pub models: &'static [&'static str],
     /// First endpoint is the default for clients that need protocol conversion.
     pub endpoints: &'static [&'static str],
@@ -14,7 +14,7 @@ pub struct Provider {
 const DEEPSEEK: Provider = Provider {
     id: "deepseek",
     name: "DeepSeek",
-    key_env: "DEEPSEEK_API_KEY",
+    key_env: Some("DEEPSEEK_API_KEY"),
     models: &[
         "deepseek-flash",
         "deepseek-v4-flash",

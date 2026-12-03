@@ -2,6 +2,24 @@
 
 [English](rust-serve.md)
 
+## 单模型快速启动
+
+设置环境变量 `DEEPSEEK_API_KEY` 后，运行以下命令，在前台启动网关。客户端的模型名填写 `deepseek-flash`。
+
+```sh
+openlynx --model deepseek/deepseek-flash
+```
+
+使用自定义模型时，将上游密钥放入 `OPENLYNX_API_KEY`，通过 `--api-base` 指定含协议路径的完整端点。`my-chat` 和 `openlynx/my-chat` 两种写法对客户端提供的模型名都是 `my-chat`。
+
+```sh
+openlynx --model my-chat --api-base https://llm.example.com/v1/messages
+```
+
+快速模式读取厂商声明的环境变量。厂商未声明变量名时才使用 `OPENLYNX_API_KEY`，选中的变量必须有值。客户端使用 `~/.openlynx/client.key` 中的密钥，该文件由网关在首次使用时创建。快速模式与 YAML 模式共用模型和健康检查接口，默认监听 `127.0.0.1:19530`。可用 `--listen` 指定地址，按 Ctrl-C 停止。
+
+`serve` 子命令可以省略。每个进程从 `--model`、`--config` 或数据库中选择一个配置来源。完整启动参数见 `openlynx serve --help`。
+
 ## 个人 YAML 网关
 
 将以下内容保存为 `gateway.yaml`，即可通过上游的完整 Messages 端点提供自定义模型。
@@ -90,6 +108,6 @@ openlynx serve --database ./control.db --admin-token-file ./admin.token \
 
 ## 本地验证
 
-运行 `cargo test -p nyro-control -p nyro-sync -p nyro`，然后 `cargo build -p nyro --bin openlynx` 和 `python3 tests/rust_resource_smoke.py`。进程测试使用本地模拟上游，覆盖文件、远程 HTTP 和内嵌 memory 部署。
+运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 和 `cargo build -p nyro --bin openlynx` 后，可用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式到本地模拟上游的请求。使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
 
 PostgreSQL 集成测试需要通过 `NYRO_TEST_CONTROL_POSTGRES_URL` 明确指定一个空的临时数据库，再运行 `cargo test -p nyro-control --test resources postgres_resources -- --ignored`。测试会在该库保留测试资源；没有明确的数据库设置时不会执行。

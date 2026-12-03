@@ -2,6 +2,24 @@
 
 [中文](rust-serve_CN.md)
 
+## Single-model quick start
+
+With `DEEPSEEK_API_KEY` set in your environment, start the gateway in the foreground. Clients use `deepseek-flash` as the model name.
+
+```sh
+openlynx --model deepseek/deepseek-flash
+```
+
+For a custom model, set `OPENLYNX_API_KEY` to the upstream key and supply the full endpoint, including its protocol path. Both `my-chat` and `openlynx/my-chat` expose the model as `my-chat`.
+
+```sh
+openlynx --model my-chat --api-base https://llm.example.com/v1/messages
+```
+
+Quick mode reads the environment variable declared by the provider, or `OPENLYNX_API_KEY` when the provider has no declared variable. The selected variable must be set and nonempty. Clients authenticate with the key in `~/.openlynx/client.key`, which the gateway creates on first use. As in YAML mode, it serves the model and health APIs at `127.0.0.1:19530`. Use `--listen` to change the address and Ctrl-C to stop.
+
+The `serve` subcommand is optional. Each process takes one startup source (`--model`, `--config`, or a database). Use `openlynx serve --help` for all startup options.
+
 ## Personal YAML gateway
 
 Save this as `gateway.yaml` to expose a custom model through a complete upstream Messages endpoint.
@@ -88,6 +106,6 @@ Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new rev
 
 ## Local verification
 
-Run `cargo test -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro --bin openlynx` and `python3 tests/rust_resource_smoke.py`. The process test exercises file, remote HTTP and embedded memory deployments using local fixtures.
+Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro --bin openlynx`. Run `python3 tests/openlynx_yaml_smoke.py` to exercise YAML and quick mode against a local upstream. Run `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
 
 PostgreSQL integration requires an empty disposable database, supplied through `NYRO_TEST_CONTROL_POSTGRES_URL`: run `cargo test -p nyro-control --test resources postgres_resources -- --ignored`. The test leaves its resources in that database. It is not run without an explicit database setting.

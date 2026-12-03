@@ -1,9 +1,9 @@
-"""Exercise the personal gateway through its real CLI with a local model endpoint."""
+"""Exercise YAML and quick model startup through the real CLI with one local upstream."""
+import os
 from pathlib import Path
 import tempfile
 import threading
 from http.server import ThreadingHTTPServer
-from unittest.mock import patch
 
 from rust_resource_smoke import Upstream, port, process, request, wait_for
 
@@ -13,33 +13,55 @@ def main():
         threading.Thread(target=upstream.serve_forever, daemon=True).start()
         root = Path(directory)
         config = root / "gateway.yaml"
-        config.write_text(f"""models:
-  - id: openlynx/team/my-model
-    api_base: http://127.0.0.1:{upstream.server_port}/v1/chat/completions
+        profile = root / "profile"
+        profile.mkdir()
+        key_file = profile / ".openlynx" / "client.key"
+        endpoint = f"http://127.0.0.1:{upstream.server_port}/v1/chat/completions"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NYRO_")}
+        env.update(HOME=str(profile), USERPROFILE=str(profile), OPENLYNX_API_KEY="upstream-test-secret",
+                   OPENLYNX_SMOKE_UPSTREAM_KEY="upstream-test-secret", OPENLYNX_SMOKE_CLIENT_KEY="client-test-secret")
+        default_key = None
+        for name, args, model, configured_key in [
+            ("yaml-explicit", ["serve", "--config", str(config)], "team/my-model", "client-test-secret"),
+            ("model-short", ["--model", "my-model", "--api-base", endpoint], "my-model", None),
+            ("model-explicit", ["serve", "--model", "openlynx/my-model", "--api-base", endpoint], "my-model", None),
+            ("yaml-short", ["--config", str(config)], "my-model", None),
+        ]:
+            if "--config" in args:
+                yaml = f"""models:
+  - id: openlynx/{model}
+    api_base: {endpoint}
     api_key: env.OPENLYNX_SMOKE_UPSTREAM_KEY
-keys:
-  - id: local
-    key: env.OPENLYNX_SMOKE_CLIENT_KEY
-""")
-        listen = f"127.0.0.1:{port()}"
-        base = f"http://{listen}"
-        client = "client-test-secret"
-        body = {"model": "team/my-model", "messages": [{"role": "user", "content": "Hello"}]}
-        with patch.dict("os.environ", OPENLYNX_SMOKE_UPSTREAM_KEY="upstream-test-secret", OPENLYNX_SMOKE_CLIENT_KEY=client):
-            with process(root, "gateway", "serve", "--config", str(config), "--listen", listen):
+"""
+                if configured_key:
+                    yaml += "keys: [{id: local, key: env.OPENLYNX_SMOKE_CLIENT_KEY}]\n"
+                config.write_text(yaml)
+            listen = f"127.0.0.1:{port()}"
+            base = f"http://{listen}"
+            body = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
+            with process(root, name, *args, "--listen", listen, env=env):
                 wait_for(lambda: request(base, "/readyz")[0] == 200)
-                for key in (None, "wrong-key"):
+                if configured_key:
+                    assert not key_file.exists()
+                    client = configured_key
+                else:
+                    client = key_file.read_text().strip()
+                    assert client and (default_key is None or client == default_key)
+                    default_key = client
+                for key in (None, "wrong-key", "upstream-test-secret"):
                     assert request(base, "/v1/models", token=key)[0] == 401
                     assert request(base, "/v1/chat/completions", "POST", body, key)[0] == 401
                 status, models = request(base, "/v1/models", token=client)
-                assert status == 200 and [m["id"] for m in models["data"]] == ["team/my-model"]
-                config.write_text("invalid YAML after startup: [")
+                assert status == 200 and [m["id"] for m in models["data"]] == [model]
+                if "--config" in args:
+                    config.write_text("invalid YAML after startup: [")
                 status, response = request(base, "/v1/chat/completions", "POST", body, client)
-                assert status == 200 and response["model"] == "team/my-model"
+                assert status == 200 and response["model"] == model
                 assert request(base, "/console/")[0] == 404
                 assert request(base, "/console/api/v1/models")[0] == 404
+        assert not (profile / ".openlynx" / "openlynx.db").exists()
         upstream.shutdown()
-    print("OpenLynx YAML gateway smoke passed")
+    print("OpenLynx YAML and quick model gateway smoke passed")
 
 
 if __name__ == "__main__":

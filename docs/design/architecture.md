@@ -68,13 +68,14 @@ flowchart TD
 
 | 入口 | 行为 |
 |---|---|
-| `openlynx serve --config …` | 个人网关，启动时读取模型和客户端密钥，然后在一个端口提供推理和模型列表 |
+| `openlynx [serve] --config …` | 个人网关，启动时读取 YAML 中的模型和客户端密钥 |
+| `openlynx [serve] --model …` | 个人网关，从内置厂商目录或自定义模型的完整 `--api-base` 构建单模型配置，从环境读取上游密钥 |
 | `openlynx proxy --config …` | 仅数据面；启动读一次文件 |
 | `openlynx proxy --server …` | 仅数据面；HTTP 长轮询接收完整快照 |
 | `openlynx serve --database …` 或 `--postgres-url-file …` | 仅控制面，SQLite/Postgres 保存资源 |
 | `openlynx serve --enable-proxy` | 控制面与数据面；通过 memory 共用应用循环 |
 
-两种文件模式均在启动时读取配置。使用数据库的控制面可用空资源启动，管理 API 保存成功即分发。
+个人网关的两种入口共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认在 `127.0.0.1:19530` 提供推理和模型列表。两种文件模式均在启动时读取配置。使用数据库的控制面可用空资源启动，管理 API 保存成功即分发。
 
 `upstreams` 是连接和选择池，`models` 与 `mcps` 是公开业务资源，`consumers` 是调用身份。LLM 模型 ID 是请求中的逻辑模型名；MCP ID 决定 `/mcp/{id}`。显示 `name` 与公开 ID 分离。上游目标模型名属于 target。出站认证与 Consumer 凭证分离。
 

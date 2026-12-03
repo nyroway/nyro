@@ -51,9 +51,9 @@ def wait_for(predicate, timeout=15):
 
 
 @contextlib.contextmanager
-def process(directory, name, *args):
+def process(directory, name, *args, env=None):
     with open(directory / f"{name}.log", "wb") as log:
-        child = subprocess.Popen([str(BINARY), *args], stdout=log, stderr=log)
+        child = subprocess.Popen([str(BINARY), *args], stdout=log, stderr=log, env=env)
         try:
             yield child
             assert child.poll() is None, f"{name} exited early; inspect {log.name}"
