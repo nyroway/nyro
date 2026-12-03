@@ -44,12 +44,14 @@ impl Endpoint {
                 let (model, action) = model_path
                     .rsplit_once(':')
                     .ok_or_else(|| Failure::invalid("Invalid Gemini model endpoint"))?;
-                if model.is_empty()
-                    || model == "."
-                    || model == ".."
-                    || !model
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                // This is the public lookup key. Upstream Gemini resource names are validated separately.
+                let model = percent_encoding::percent_decode_str(model)
+                    .decode_utf8()
+                    .map_err(|_| Failure::invalid("Invalid Gemini model alias"))?;
+                if model.trim() != model
+                    || model.contains(['%', '\\'])
+                    || model.chars().any(char::is_control)
+                    || model.split('/').any(|part| matches!(part, "" | "." | ".."))
                 {
                     return Err(Failure::invalid("Invalid Gemini model alias"));
                 }
@@ -64,7 +66,7 @@ impl Endpoint {
                         ));
                     }
                 };
-                (Workload::Chat, Some(model.to_owned()), streaming)
+                (Workload::Chat, Some(model.into_owned()), streaming)
             }
         };
         if method != Method::POST {

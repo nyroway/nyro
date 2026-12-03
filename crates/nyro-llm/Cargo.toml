@@ -19,6 +19,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 axum.workspace = true
 reqwest.workspace = true
 url = "2"
+percent-encoding = "2"
 tracing.workspace = true
 futures = "0.3"
 bytes = "1"

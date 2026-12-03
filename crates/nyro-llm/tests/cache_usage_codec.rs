@@ -70,13 +70,31 @@ fn cache_reads_are_portable_and_zero_creation_is_normalized() {
     );
 }
 #[test]
+fn nullable_cache_usage_leaves_reported_token_totals_intact() {
+    let r = anthropic::decode_chat_response(response(json!({
+        "input_tokens":12, "output_tokens":32, "cache_creation_input_tokens":null,
+        "cache_read_input_tokens":null, "cache_creation":null
+    })))
+    .unwrap();
+    let u = r.usage.unwrap();
+    assert_eq!(
+        (u.prompt_tokens, u.completion_tokens, u.total_tokens),
+        (12, 32, 44)
+    );
+    assert!(u.cache_creation.is_none());
+    assert!(u.prompt_tokens_details.is_none());
+}
+
+#[test]
 fn invalid_cache_counts_and_breakdowns_are_rejected() {
     for (key, value) in [
         ("input_tokens", json!(u64::MAX)),
         ("cache_read_input_tokens", json!(-1)),
         ("cache_creation_input_tokens", json!(1.5)),
-        ("cache_read_input_tokens", Value::Null),
-        ("cache_creation", Value::Null),
+        ("input_tokens", Value::Null),
+        ("output_tokens", Value::Null),
+        ("cache_read_input_tokens", json!("5")),
+        ("cache_creation", json!(false)),
         (
             "cache_creation",
             json!({"ephemeral_5m_input_tokens":2,"ephemeral_1h_input_tokens":3}),

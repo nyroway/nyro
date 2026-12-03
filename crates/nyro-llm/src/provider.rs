@@ -14,7 +14,7 @@ use serde_json::Value;
 pub(crate) struct Driver {
     client: Client,
     base: Url,
-    exact: bool,
+    endpoint: Option<EndpointPath>,
     kind: ProviderKind,
     pub(crate) format: ChatFormat,
     pub(crate) native_chat: bool,
@@ -53,11 +53,20 @@ impl Drivers {
         })
     }
 
-    pub(crate) fn for_format(&self, format: ChatFormat) -> &Driver {
-        self.alternatives
-            .iter()
-            .find(|driver| driver.format == format)
-            .unwrap_or(&self.primary)
+    pub(crate) fn select(&self, workload: Workload, format: ChatFormat) -> Option<&Driver> {
+        let mut matching = std::iter::once(&self.primary)
+            .chain(&self.alternatives)
+            .filter(|d| {
+                d.endpoint
+                    .as_ref()
+                    .is_none_or(|path| path.workload() == workload)
+            });
+        let first = matching.next()?;
+        if first.format == format {
+            Some(first)
+        } else {
+            Some(matching.find(|d| d.format == format).unwrap_or(first))
+        }
     }
 }
 
@@ -85,11 +94,8 @@ impl Driver {
             .transpose()?;
         Ok(Self {
             client,
-            base: match endpoint {
-                Some(path) => path.resolve(base),
-                None => base,
-            },
-            exact: endpoint.is_some(),
+            base,
+            endpoint: endpoint.cloned(),
             kind,
             native_chat: config.native_chat,
             format: endpoint.map_or_else(
@@ -141,8 +147,8 @@ impl Driver {
 
     fn request_url(&self, workload: Workload, model: &str, streaming: bool) -> Url {
         let mut url = self.base.clone();
-        if self.exact {
-            return url;
+        if let Some(endpoint) = &self.endpoint {
+            return endpoint.resolve(url, model, streaming);
         }
         // Model names are validated as a single safe segment during candidate construction.
         let endpoint = match (self.format, workload) {

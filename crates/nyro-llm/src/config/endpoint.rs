@@ -10,7 +10,7 @@ pub struct EndpointPath(String);
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "api_base must be a complete HTTP(S) endpoint ending in /chat/completions, /responses, /messages, or /embeddings"
+    "api_base must be a complete HTTP(S) endpoint for chat/completions, responses, messages, embeddings, or models/<id>:generateContent"
 )]
 pub struct InvalidEndpoint;
 
@@ -41,9 +41,22 @@ impl EndpointPath {
         self.0.split_once('?').map_or(&*self.0, |(path, _)| path)
     }
 
+    fn gemini_target(&self) -> Option<(&str, &str)> {
+        self.path()
+            .strip_suffix(":generateContent")?
+            .rsplit_once("/models/")
+    }
+
+    /// A catalog URL can specify the model segment from the validated backend binding.
+    pub fn uses_backend_model(&self) -> bool {
+        matches!(self.gemini_target(), Some((_, "%7Bmodel%7D" | "{model}")))
+    }
+
     pub fn kind(&self) -> ProviderKind {
         if self.path().ends_with("/messages") {
             ProviderKind::Anthropic
+        } else if self.gemini_target().is_some() {
+            ProviderKind::Gemini
         } else {
             ProviderKind::Openai
         }
@@ -67,9 +80,26 @@ impl EndpointPath {
         ChatFormat::for_provider(self.kind(), self.api())
     }
 
-    pub(crate) fn resolve(&self, mut origin: Url) -> Url {
-        origin.set_path(self.path());
+    pub(crate) fn resolve(&self, mut origin: Url, model: &str, streaming: bool) -> Url {
         origin.set_query(self.0.split_once('?').map(|(_, query)| query));
+        if let Some((prefix, target)) = self.gemini_target() {
+            let target = if self.uses_backend_model() {
+                model.strip_prefix("models/").unwrap_or(model)
+            } else {
+                target
+            };
+            let method = if streaming {
+                "streamGenerateContent"
+            } else {
+                "generateContent"
+            };
+            origin.set_path(&format!("{prefix}/models/{target}:{method}"));
+            if streaming {
+                origin.query_pairs_mut().append_pair("alt", "sse");
+            }
+        } else {
+            origin.set_path(self.path());
+        }
         origin
     }
 }
@@ -85,19 +115,36 @@ impl TryFrom<String> for EndpointPath {
                 .0
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
-            || ![
-                "/chat/completions",
-                "/responses",
-                "/messages",
-                "/embeddings",
-            ]
-            .iter()
-            .any(|suffix| endpoint.path().ends_with(suffix))
+        {
+            return Err(InvalidEndpoint);
+        }
+        if let Some((_, model)) = endpoint.gemini_target() {
+            let reserved_query = endpoint.0.split_once('?').is_some_and(|(_, query)| {
+                url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "alt")
+            });
+            if (!endpoint.uses_backend_model() && !valid_gemini_model(model)) || reserved_query {
+                return Err(InvalidEndpoint);
+            }
+        } else if ![
+            "/chat/completions",
+            "/responses",
+            "/messages",
+            "/embeddings",
+        ]
+        .iter()
+        .any(|suffix| endpoint.path().ends_with(suffix))
         {
             return Err(InvalidEndpoint);
         }
         Ok(endpoint)
     }
+}
+
+pub(super) fn valid_gemini_model(name: &str) -> bool {
+    !matches!(name, "" | "." | "..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 impl From<EndpointPath> for String {

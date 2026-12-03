@@ -420,7 +420,8 @@ async fn malformed_json_and_overflow_charge_no_unknown_usage_and_never_retry() {
         ("/usage/output_tokens", json!(null)),
         ("/usage/cache_creation_input_tokens", json!(1.5)),
         ("/usage/cache_read_input_tokens", json!(u64::MAX)),
-        ("/usage/cache_creation", json!(null)),
+        ("/usage/input_tokens", json!(null)),
+        ("/usage/cache_creation", json!(false)),
         (
             "/usage/cache_creation",
             json!({"ephemeral_5m_input_tokens":4}),
@@ -604,6 +605,31 @@ fn strict_cache_frames() -> Vec<Value> {
         json!({"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":2}}),
         json!({"type":"message_stop"}),
     ]
+}
+
+#[tokio::test]
+async fn null_delta_counters_retain_reported_usage_in_native_and_converted_streams() {
+    let mut events = strict_cache_frames();
+    events[4]["usage"] = json!({"output_tokens":2, "input_tokens":null,
+        "cache_creation_input_tokens":null, "cache_read_input_tokens":null, "cache_creation":null});
+    for native in [true, false] {
+        let up = upstream(200, sse(&events), true).await;
+        let limit = ConcurrencyLimit::new(1).unwrap();
+        let mut config = config(&[(&up, "anthropic", native)]);
+        config["models"]["public"]["quota"] = json!({"total_tokens":14,"reserve_tokens":1});
+        let resources = SharedResources::default();
+        let quotas = resources.quotas.clone();
+        let gateway = runtime_with_resources(config, &limit, Options::default(), resources);
+        let response = invoke(&gateway, input(false, true)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(consume(response).await.contains("event: message_stop\n"));
+        // The start reported 3 ordinary, 4 cache-read and 5 cache-write input tokens.
+        assert_eq!(
+            quotas.snapshot("public").unwrap().used,
+            14,
+            "native={native}"
+        );
+    }
 }
 
 #[tokio::test]

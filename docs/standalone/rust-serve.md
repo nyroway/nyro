@@ -20,6 +20,22 @@ Quick mode reads the environment variable declared by the provider, or `OPENLYNX
 
 The `serve` subcommand is optional. Each process takes one startup source (`--model`, `--config`, or a database). Use `openlynx serve --help` for all startup options.
 
+## Built-in providers
+
+YAML and `--model` use the same offline catalog. The provider ID comes before the first slash. For example, `openlynx --model openrouter/openai/gpt-4.1-mini` exposes `openai/gpt-4.1-mini` to clients and sends that same ID to OpenRouter.
+
+| Provider ID | Upstream key for `--model` | Chat APIs (first is the conversion default) | OpenAI-compatible embeddings |
+|---|---|---|---|
+| `deepseek` | `DEEPSEEK_API_KEY` | Chat Completions, Responses, Messages | — |
+| `openai` | `OPENAI_API_KEY` | Responses, Chat Completions | Yes |
+| `anthropic` | `ANTHROPIC_API_KEY` | Messages, Chat Completions | — |
+| `google` | `GOOGLE_API_KEY` | Gemini generateContent, Chat Completions | Yes |
+| `openrouter` | `OPENROUTER_API_KEY` | Chat Completions, Responses, Messages | Yes |
+
+The gateway selects the matching chat API when available. Otherwise it converts the request to the first listed chat API when the request can be represented. Embedding requests go directly to the embeddings endpoint. The provider determines which operations a particular model accepts, so you can configure model names released after the bundled catalog snapshot. [Catalog snapshot](https://github.com/anomalyco/models.dev/tree/7ed01e363f9967f62bf288524d3dafd51eb599cb/providers) · [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Anthropic's OpenAI compatibility guide](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)
+
+For `google`, native Gemini requests use the model-qualified generateContent or streamGenerateContent endpoint. OpenAI-compatible chat and embedding requests use Google's `/v1beta/openai/` endpoints. OpenRouter uses Bearer authentication across its supported APIs, including Messages. [Gemini API](https://ai.google.dev/api/generate-content) · [Google's OpenAI compatibility guide](https://ai.google.dev/gemini-api/docs/openai) · [OpenRouter Messages](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages)
+
 ## Personal YAML gateway
 
 Save this as `gateway.yaml` to expose a custom model through a complete upstream Messages endpoint.
@@ -40,9 +56,9 @@ curl http://127.0.0.1:19530/v1/models \
   -H "Authorization: Bearer $(cat ~/.openlynx/client.key)"
 ```
 
-Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. For either form, supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages` or `/embeddings`. The gateway preserves the URL prefix and query. Distinct configured IDs must resolve to distinct public names.
+Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. Supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages`, `/embeddings`, or `/models/<upstream-model>:generateContent`. The gateway preserves the URL prefix and query. For Gemini, put the actual upstream model in the URL and leave `alt` to the gateway. It selects the streaming method and adds `alt=sse` for stream requests. Distinct configured IDs must resolve to distinct public names.
 
-For built-in DeepSeek, declare `id: deepseek` and its `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash`. Only the first slash separates the namespace. Chat Completions, Responses and Messages clients use the matching upstream API. Model names may be newer than the bundled catalog. [Complete YAML example](openlynx.yaml)
+To use a built-in provider from YAML, declare its `id` and `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash` under `models`. The YAML key can reference any environment variable. [Complete YAML example](openlynx.yaml)
 
 ## Resource-based deployments
 
