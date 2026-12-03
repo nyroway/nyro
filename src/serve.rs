@@ -238,7 +238,7 @@ pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
         http::router(host.clone(), tracker.clone()),
         stop.clone(),
     );
-    tracing::info!(listen = %options.data.listen, "Proxy listener started; /readyz reports active configuration");
+    tracing::info!(target: "nyro::serve", listen = %options.data.listen, "Proxy listener started; /readyz reports active configuration");
     finish(tasks, sync, stop, Some(host), None, tracker).await
 }
 pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
@@ -327,7 +327,7 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
     } else {
         (None, None)
     };
-    tracing::info!(admin_listen = %options.admin_listen, proxy = options.enable_proxy, "Control plane ready");
+    tracing::info!(target: "nyro::serve", admin_listen = %options.admin_listen, proxy = options.enable_proxy, "Control plane ready");
     finish(tasks, sync, stop, host, Some(control), tracker).await
 }
 #[cfg(test)]
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn serve_is_control_only_by_default_and_proxy_requires_one_source() {
         let cli = crate::Cli::try_parse_from([
-            "nyro",
+            "openlynx",
             "serve",
             "--database",
             "control.db",
@@ -348,17 +348,17 @@ mod tests {
             panic!()
         };
         assert!(!options.enable_proxy);
-        assert!(crate::Cli::try_parse_from(["nyro", "proxy"]).is_err());
+        assert!(crate::Cli::try_parse_from(["openlynx", "proxy"]).is_err());
         assert!(
-            crate::Cli::try_parse_from(["nyro", "proxy", "--config", "resources.yaml"]).is_ok()
+            crate::Cli::try_parse_from(["openlynx", "proxy", "--config", "resources.yaml"]).is_ok()
         );
         assert!(
-            crate::Cli::try_parse_from(["nyro", "proxy", "--server", "https://example.test"])
+            crate::Cli::try_parse_from(["openlynx", "proxy", "--server", "https://example.test"])
                 .is_err()
         );
         assert!(
             crate::Cli::try_parse_from([
-                "nyro",
+                "openlynx",
                 "proxy",
                 "--config",
                 "resources.yaml",

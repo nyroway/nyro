@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Nyro AI Gateway server"
+description = "OpenLynx AI Gateway"
+
+[[bin]]
+name = "openlynx"
+path = "src/main.rs"
 
 [dependencies]
 nyro-sync = { path = "crates/nyro-sync" }

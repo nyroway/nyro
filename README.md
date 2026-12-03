@@ -43,7 +43,7 @@ Claude Code · Codex CLI · Gemini CLI · OpenCode
 
 Nyro ships as a **desktop app** (macOS / Windows / Linux) and a **standalone server binary** for headless and self-hosted deployments.
 
-An experimental new Rust `nyro proxy` data plane is also available for source builds. It has its own strict file format and currently supports OpenAI Chat/Embedding, stateless Responses, and Anthropic/Gemini Chat subsets, with priority and weighted backend selection, opt-in bounded failover, passive health, per-model request rate limits, cumulative token quotas, correlated request/attempt usage logs, and explicit SIGHUP configuration reload on Unix; see the [Rust file-config proxy guide](docs/standalone/rust-proxy.md). Released `nyro-server` commands and configuration remain unchanged.
+The experimental Rust gateway builds as `openlynx` with `cargo build -p nyro --bin openlynx`. Use `openlynx proxy --config <file>` to serve LLM and MCP requests from a resource file read at startup. See the [Rust proxy guide](docs/standalone/rust-proxy.md) for protocols, routing and limits, and the [Rust serve guide](docs/standalone/rust-serve.md) for database-backed deployments.
 
 ---
 

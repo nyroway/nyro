@@ -13,6 +13,6 @@ Memory delivery does not serialize and parse the payload for transport. Fingerpr
 
 The runner retains the last successful fingerprint, retries broken exchanges with exponential backoff from 500 ms to 30 seconds, and fetches the latest full snapshot after an interruption. Permanent application rejections wait for different content; retryable activation failures refetch before retrying. Cancellation interrupts polling, waiting and activation; the supplied applier must be cancellation-safe.
 
-The root `nyro` CLI uses HTTP for `proxy --server` and memory for `serve --enable-proxy`. `Hub::close` wakes outstanding polls during control-plane shutdown. There is no durable offline cache, database access, incremental synchronization, gRPC, telemetry transport or distributed accounting here.
+The root `openlynx` CLI uses HTTP for `proxy --server` and memory for `serve --enable-proxy`. `Hub::close` wakes outstanding polls during control-plane shutdown. There is no durable offline cache, database access, incremental synchronization, gRPC, telemetry transport or distributed accounting here.
 
 See [Chinese documentation](README_CN.md).

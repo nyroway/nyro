@@ -50,7 +50,7 @@ class Upstream(BaseHTTPRequestHandler):
 
 
 def main():
-    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/nyro").resolve()
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/openlynx").resolve()
     assert subprocess.run([binary, "proxy", "--help"], capture_output=True).returncode == 0
     upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
     threading.Thread(target=upstream.serve_forever, daemon=True).start()

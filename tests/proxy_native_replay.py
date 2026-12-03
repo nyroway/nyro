@@ -162,7 +162,7 @@ def replay(port, alias, record):
 
 
 def main():
-    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/nyro").resolve()
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/openlynx").resolve()
     records = {}
     for path in sorted(FIXTURES.rglob("*.jsonl")):
         for line in path.read_text().splitlines():

@@ -2,7 +2,7 @@
 
 [English](rust-mcp.md)
 
-LLM 和 MCP 由同一个根 `nyro` host 组装。可通过 `nyro proxy --config` 加载 [MCP YAML](rust-mcp.yaml)，也可通过[控制 API](rust-serve_CN.md) 保存相同资源对象。
+LLM 和 MCP 由同一个根 `openlynx` host 组装。可通过 `openlynx proxy --config` 加载 [MCP YAML](rust-mcp.yaml)，也可通过[控制 API](rust-serve_CN.md) 保存相同资源对象。
 
 `id: tools` 的 MCP 资源固定暴露 **`/mcp/tools`**。ID 长度为 1–64，仅支持 ASCII 字母、数字、中划线和下划线，不单独配置入口路径。`upstream` 引用 `kind: mcp` 上游池；target 的 `url` 为完整 MCP 端点，`transport` 为 `streamable-http`。池支持 `weighted-roundrobin` 和 `weighted-random`，引用同一个池的 MCP 资源共享选择状态。
 

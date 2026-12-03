@@ -2,13 +2,13 @@
 
 [中文](rust-proxy_CN.md)
 
-Build the root binary with `cargo build -p nyro`. This source-built entry is separate from the released desktop and `nyro-server` applications.
+Build the root binary with `cargo build -p nyro --bin openlynx`. This source-built entry is separate from the released desktop and `nyro-server` applications.
 
 ```sh
 export UPSTREAM_MODEL=your-backend-model
 export UPSTREAM_TOKEN=your-upstream-secret
 export NYRO_CLIENT_TOKEN=your-client-secret
-cargo run -p nyro -- proxy --config docs/standalone/rust-proxy.yaml
+cargo run -p nyro --bin openlynx -- proxy --config docs/standalone/rust-proxy.yaml
 ```
 
 The [example](rust-proxy.yaml) defines four runtime resource collections: `upstreams`, `models`, `mcps`, and `consumers`, plus `version: 1`. Omitted collections are empty. Startup settings use CLI/environment: `--listen` (`NYRO_LISTEN`, default `127.0.0.1:19530`), `--concurrency` (`NYRO_CONCURRENCY`, default 64), and `--config` (`NYRO_CONFIG`). The file is read once. There is no file watcher or SIGHUP reload. Restart to apply file changes.
@@ -69,7 +69,7 @@ Counters are node-local memory: they are not shared across replicas or persisted
 ## Remote configuration
 
 ```sh
-nyro proxy --server https://control.example.com \
+openlynx proxy --server https://control.example.com \
   --sync-token-file /run/secrets/nyro-sync --node-id edge-1
 ```
 
