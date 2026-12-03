@@ -6,17 +6,38 @@ mod http;
 mod serve;
 
 use clap::{Parser, Subcommand};
+use std::ffi::OsString;
 
 #[derive(Parser)]
-#[command(name = env!("CARGO_BIN_NAME"), version, about)]
+#[command(
+    name = env!("CARGO_BIN_NAME"), version, about,
+    after_help = "The serve command is optional for --model, --config and --database. Run 'openlynx serve --help' for startup options."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
 }
 
+impl Cli {
+    fn from_args(args: impl IntoIterator<Item = impl Into<OsString>>) -> Result<Self, clap::Error> {
+        let mut args = args.into_iter().map(Into::into).peekable();
+        let binary = args.next().unwrap_or_else(|| env!("CARGO_BIN_NAME").into());
+        // Let clap validate both spellings with the same serve options.
+        let implicit = args.peek().is_none_or(|arg| {
+            arg.as_encoded_bytes().starts_with(b"-")
+                && !matches!(arg.to_str(), Some("-h" | "--help" | "-V" | "--version"))
+        });
+        Self::try_parse_from(
+            std::iter::once(binary)
+                .chain(implicit.then(|| "serve".into()))
+                .chain(args),
+        )
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Serve a personal gateway from YAML or start a database-backed control plane.
+    /// Serve one model or a YAML gateway, or start a database-backed control plane.
     Serve(serve::Options),
     /// Run the data plane from a startup file or a remote control plane.
     Proxy(serve::ProxyOptions),
@@ -24,7 +45,7 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let cli = Cli::from_args(std::env::args_os()).unwrap_or_else(|error| error.exit());
     use tracing_subscriber::prelude::*;
     tracing_subscriber::registry()
         // The SDK emits wire payloads. An independent target filter cannot be

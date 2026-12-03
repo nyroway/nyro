@@ -6,8 +6,9 @@ use crate::{
     http, shutdown_signal,
 };
 use anyhow::Context;
-use clap::Args;
+use clap::{ArgGroup, Args};
 use nyro_config::compile::Snapshot;
+use nyro_config::gateway::{Config as GatewayConfig, MAX_CONFIG_BYTES};
 use nyro_kernel::Host;
 use std::{
     net::SocketAddr,
@@ -46,26 +47,32 @@ pub(crate) struct ProxyOptions {
     data: DataOptions,
 }
 #[derive(Args)]
+#[command(group(ArgGroup::new("source")
+    .required(true)
+    .args(["config", "model", "database", "postgres_url_file"])))]
+#[command(group(ArgGroup::new("personal")
+    .args(["config", "model"])
+    .conflicts_with_all(["admin_token_file", "admin_listen", "enable_proxy", "sync_listen", "sync_token_file"])))]
 pub(crate) struct Options {
     /// Read a personal gateway YAML file once and serve the model API.
-    #[arg(short, long, conflicts_with_all = ["database", "postgres_url_file", "admin_token_file", "admin_listen", "enable_proxy", "sync_listen", "sync_token_file"])]
+    #[arg(short, long, value_name = "FILE")]
     config: Option<PathBuf>,
+    /// Serve one built-in provider/model or custom model using an upstream key from the environment.
+    #[arg(long, value_name = "ID")]
+    model: Option<String>,
+    /// Complete upstream endpoint for a custom model, including the protocol path.
     #[arg(
-        long,
-        env = "NYRO_DATABASE",
-        required_unless_present_any = ["postgres_url_file", "config"],
-        conflicts_with = "postgres_url_file"
+        long, value_name = "URL", requires = "model",
+        conflicts_with_all = ["config", "database", "postgres_url_file"]
     )]
+    api_base: Option<String>,
+    #[arg(long, env = "NYRO_DATABASE", requires = "admin_token_file")]
     database: Option<PathBuf>,
-    #[arg(long, env = "NYRO_POSTGRES_URL_FILE")]
+    #[arg(long, env = "NYRO_POSTGRES_URL_FILE", requires = "admin_token_file")]
     postgres_url_file: Option<PathBuf>,
     #[arg(long, env = "NYRO_ADMIN_LISTEN", default_value = "127.0.0.1:19531")]
     admin_listen: SocketAddr,
-    #[arg(
-        long,
-        env = "NYRO_ADMIN_TOKEN_FILE",
-        required_unless_present = "config"
-    )]
+    #[arg(long, env = "NYRO_ADMIN_TOKEN_FILE")]
     admin_token_file: Option<PathBuf>,
     /// Run an embedded gateway using the same snapshot/application contract as remote nodes.
     #[arg(long, env = "NYRO_ENABLE_PROXY", default_value_t = false)]
@@ -204,7 +211,7 @@ pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
 }
 
 enum Source {
-    File(PathBuf),
+    Personal(GatewayConfig),
     Resources(PathBuf),
     Remote {
         server: String,
@@ -222,14 +229,12 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
         .await
         .context("Could not bind proxy listener")?;
     let sync = match source {
-        Source::File(path) => {
-            use nyro_config::gateway::{Config, MAX_CONFIG_BYTES};
-            let config = Config::from_yaml(&read_file(&path, MAX_CONFIG_BYTES)?)?;
+        Source::Personal(config) => {
             let compiled = config.compile(crate::client_key::load_default)?;
             crate::bootstrap::activate(
                 &host,
                 nyro_kernel::Candidate {
-                    version: "openlynx-file".into(),
+                    version: "openlynx-personal".into(),
                     fingerprint: None,
                     value: application.runtime(compiled)?,
                     components: vec![],
@@ -282,8 +287,22 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
     finish(tasks, sync, stop, Some(host), None, tracker).await
 }
 pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
-    if let Some(path) = options.config {
-        return run_gateway(options.data, Source::File(path)).await;
+    let personal = if let Some(path) = options.config {
+        Some(GatewayConfig::from_yaml(&read_file(
+            &path,
+            MAX_CONFIG_BYTES,
+        )?)?)
+    } else if let Some(model) = options.model {
+        Some(GatewayConfig::from_model(
+            model,
+            options.api_base,
+            |name| std::env::var(name).ok(),
+        )?)
+    } else {
+        None
+    };
+    if let Some(config) = personal {
+        return run_gateway(options.data, Source::Personal(config)).await;
     }
     anyhow::ensure!(
         options.admin_listen.ip().is_loopback(),
@@ -380,42 +399,96 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
 }
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
     #[test]
-    fn yaml_serve_uses_one_listener_and_conflicts_with_control_plane_options() {
-        let cli =
-            crate::Cli::try_parse_from(["openlynx", "serve", "--config", "gateway.yaml"]).unwrap();
-        let crate::Command::Serve(options) = cli.command else {
-            panic!()
-        };
-        assert_eq!(options.data.listen.to_string(), "127.0.0.1:19530");
-        for args in [
-            vec!["--database", "other.db"],
-            vec!["--postgres-url-file", "url"],
-            vec!["--admin-listen", "127.0.0.1:19531"],
-            vec!["--admin-token-file", "token"],
-            vec!["--enable-proxy"],
-            vec![
-                "--sync-listen",
-                "127.0.0.1:19532",
-                "--sync-token-file",
-                "token",
-            ],
-        ] {
-            assert!(
-                crate::Cli::try_parse_from(
-                    ["openlynx", "serve", "--config", "gateway.yaml"]
-                        .into_iter()
-                        .chain(args)
-                )
-                .is_err()
+    fn personal_sources_work_with_or_without_serve_and_are_exclusive() {
+        use clap::error::ErrorKind::{ArgumentConflict, MissingRequiredArgument};
+
+        for prefix in [&["openlynx", "serve"][..], &["openlynx"]] {
+            let parse = |args: &[&str]| crate::Cli::from_args(prefix.iter().chain(args).copied());
+            for source in [
+                ["--model", "deepseek/future-model"],
+                ["--config", "gateway.yaml"],
+            ] {
+                let crate::Command::Serve(options) = parse(&source).unwrap().command else {
+                    panic!()
+                };
+                assert_eq!(options.data.listen.to_string(), "127.0.0.1:19530");
+                let conflicts: &[&[&str]] = &[
+                    &["--database", "db", "--admin-token-file", "token"],
+                    &["--postgres-url-file", "url", "--admin-token-file", "token"],
+                    &["--admin-listen", "127.0.0.1:19531"],
+                    &["--admin-token-file", "token"],
+                    &["--enable-proxy"],
+                    &[
+                        "--sync-listen",
+                        "127.0.0.1:19532",
+                        "--sync-token-file",
+                        "token",
+                    ],
+                ];
+                for &extra in conflicts {
+                    let args = [&source[..], extra].concat();
+                    assert_eq!(
+                        parse(&args).err().unwrap().kind(),
+                        ArgumentConflict,
+                        "{args:?}"
+                    );
+                }
+            }
+            let endpoint = "http://localhost/v1/messages";
+            assert!(parse(&["--model", "my-model", "--api-base", endpoint]).is_ok());
+            assert!(parse(&["--database", "db", "--admin-token-file", "token"]).is_ok());
+            let conflicts: &[&[&str]] = &[
+                &["--model", "m", "--config", "file"],
+                &["--config", "file", "--api-base", endpoint],
+                &[
+                    "--database",
+                    "db",
+                    "--admin-token-file",
+                    "token",
+                    "--api-base",
+                    endpoint,
+                ],
+                &[
+                    "--postgres-url-file",
+                    "url",
+                    "--admin-token-file",
+                    "token",
+                    "--api-base",
+                    endpoint,
+                ],
+            ];
+            for &args in conflicts {
+                assert_eq!(
+                    parse(args).err().unwrap().kind(),
+                    ArgumentConflict,
+                    "{args:?}"
+                );
+            }
+            assert_eq!(
+                parse(&["--api-base", endpoint]).err().unwrap().kind(),
+                MissingRequiredArgument
             );
+            assert_eq!(parse(&[]).err().unwrap().kind(), MissingRequiredArgument);
+        }
+    }
+
+    #[test]
+    fn root_help_and_version_stay_on_the_root_command() {
+        for flag in ["--help", "-h"] {
+            let error = crate::Cli::from_args(["openlynx", flag]).err().unwrap();
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert!(error.to_string().contains("proxy"));
+        }
+        for flag in ["--version", "-V"] {
+            let error = crate::Cli::from_args(["openlynx", flag]).err().unwrap();
+            assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
         }
     }
 
     #[test]
     fn serve_is_control_only_by_default_and_proxy_requires_one_source() {
-        let cli = crate::Cli::try_parse_from([
+        let cli = crate::Cli::from_args([
             "openlynx",
             "serve",
             "--database",
@@ -428,16 +501,14 @@ mod tests {
             panic!()
         };
         assert!(!options.enable_proxy);
-        assert!(crate::Cli::try_parse_from(["openlynx", "proxy"]).is_err());
+        assert!(crate::Cli::from_args(["openlynx", "proxy"]).is_err());
+        assert!(crate::Cli::from_args(["openlynx", "proxy", "--config", "resources.yaml"]).is_ok());
         assert!(
-            crate::Cli::try_parse_from(["openlynx", "proxy", "--config", "resources.yaml"]).is_ok()
-        );
-        assert!(
-            crate::Cli::try_parse_from(["openlynx", "proxy", "--server", "https://example.test"])
+            crate::Cli::from_args(["openlynx", "proxy", "--server", "https://example.test"])
                 .is_err()
         );
         assert!(
-            crate::Cli::try_parse_from([
+            crate::Cli::from_args([
                 "openlynx",
                 "proxy",
                 "--config",

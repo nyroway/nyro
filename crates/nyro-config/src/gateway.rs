@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const LOCAL_SUBJECT: &str = "local";
+const DEFAULT_UPSTREAM_KEY_ENV: &str = "OPENLYNX_API_KEY";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +43,45 @@ struct ClientKey {
 }
 
 impl Config {
+    /// Build the same resources as a one-model YAML file, using the catalog's credential variable.
+    pub fn from_model(
+        id: String,
+        api_base: Option<String>,
+        lookup: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<Self> {
+        let (namespace, _) = model_id(&id)?;
+        let (providers, api_key) = if namespace == "openlynx" {
+            ensure!(api_base.is_some(), "custom model requires --api-base");
+            (
+                Vec::new(),
+                Some(required_env(DEFAULT_UPSTREAM_KEY_ENV, lookup)?),
+            )
+        } else {
+            let provider = nyro_provider::find(namespace).context("unknown built-in provider")?;
+            ensure!(
+                api_base.is_none(),
+                "--api-base is only available for custom models"
+            );
+            let key = required_env(provider.key_env.unwrap_or(DEFAULT_UPSTREAM_KEY_ENV), lookup)?;
+            (
+                vec![Provider {
+                    id: namespace.to_owned(),
+                    api_key: key,
+                }],
+                None,
+            )
+        };
+        Ok(Self {
+            providers,
+            models: vec![Model {
+                id,
+                api_base,
+                api_key,
+            }],
+            keys: Vec::new(),
+        })
+    }
+
     pub fn from_yaml(yaml: &str) -> Result<Self> {
         Self::from_yaml_with(yaml, |name| std::env::var(name).ok())
     }
@@ -94,14 +134,7 @@ impl Config {
             );
         }
         for model in self.models {
-            let (namespace, name) = model.id.split_once('/').unwrap_or(("openlynx", &model.id));
-            ensure!(
-                !namespace.is_empty()
-                    && !name.trim().is_empty()
-                    && name.trim() == name
-                    && !name.chars().any(char::is_control),
-                "invalid model ID"
-            );
+            let (namespace, name) = model_id(&model.id)?;
             ensure!(
                 !config.models.contains_key(name),
                 "duplicate public model name: {name}"
@@ -187,6 +220,24 @@ impl Config {
     }
 }
 
+fn model_id(id: &str) -> Result<(&str, &str)> {
+    let (namespace, name) = id.split_once('/').unwrap_or(("openlynx", id));
+    ensure!(
+        !namespace.is_empty()
+            && !name.trim().is_empty()
+            && name.trim() == name
+            && !name.chars().any(char::is_control),
+        "invalid model ID"
+    );
+    Ok((namespace, name))
+}
+
+fn required_env(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Result<String> {
+    lookup(name)
+        .filter(|v| !v.is_empty())
+        .with_context(|| format!("missing or empty environment variable {name}"))
+}
+
 fn upstream(urls: &[&str], key: String) -> Result<llm::Provider> {
     ensure!(
         !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
@@ -234,9 +285,7 @@ fn expand(
                             || (i > 0 && b.is_ascii_digit())),
                     "invalid environment variable reference"
                 );
-                *text = lookup(name)
-                    .filter(|v| !v.is_empty())
-                    .with_context(|| format!("missing or empty environment variable {name}"))?;
+                *text = required_env(name, lookup)?;
             }
             *bytes = bytes.saturating_add(text.len());
             ensure!(
