@@ -2,13 +2,13 @@
 
 [English](rust-proxy.md)
 
-使用 `cargo build -p nyro` 构建根二进制。这个源码入口与已发布的桌面应用及 `nyro-server` 独立。
+使用 `cargo build -p nyro --bin openlynx` 构建根二进制。这个源码入口与已发布的桌面应用及 `nyro-server` 独立。
 
 ```sh
 export UPSTREAM_MODEL=your-backend-model
 export UPSTREAM_TOKEN=your-upstream-secret
 export NYRO_CLIENT_TOKEN=your-client-secret
-cargo run -p nyro -- proxy --config docs/standalone/rust-proxy.yaml
+cargo run -p nyro --bin openlynx -- proxy --config docs/standalone/rust-proxy.yaml
 ```
 
 [配置示例](rust-proxy.yaml) 顶层包含 `version: 1` 和 `upstreams`、`models`、`mcps`、`consumers` 四类资源；省略的集合视为空。启动设置使用 CLI 或环境变量：`--listen` / `NYRO_LISTEN` 默认 `127.0.0.1:19530`；`--concurrency` / `NYRO_CONCURRENCY` 默认 64；`--config` / `NYRO_CONFIG` 指定资源文件。文件仅在启动时读取一次，无文件监听或 SIGHUP 重载；修改文件后需重启。
@@ -69,7 +69,7 @@ auth:
 ## 远程配置
 
 ```sh
-nyro proxy --server https://control.example.com \
+openlynx proxy --server https://control.example.com \
   --sync-token-file /run/secrets/nyro-sync --node-id edge-1
 ```
 

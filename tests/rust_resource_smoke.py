@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Root nyro deployments against local HTTP fixtures. Run after cargo build -p nyro."""
+"""OpenLynx deployments against local HTTP fixtures. Run after cargo build -p nyro --bin openlynx."""
 import contextlib
 import json
 import os
@@ -13,7 +13,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-BINARY = Path(__file__).resolve().parents[1] / "target/debug/nyro"
+BINARY = Path(__file__).resolve().parents[1] / "target/debug/openlynx"
 ADMIN = "admin-test-token-0123456789"
 SYNC = "sync-test-token-0123456789"
 
@@ -159,6 +159,8 @@ def run(directory, upstream):
 
 
 if __name__ == "__main__":
+    version = subprocess.check_output([BINARY, "--version"], text=True)
+    assert version.split()[0] == "openlynx", version
     with tempfile.TemporaryDirectory(prefix="nyro-resource-smoke-") as temporary:
         directory = Path(temporary)
         server = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)

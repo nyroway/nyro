@@ -7,7 +7,7 @@ mod serve;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(version, about = "Nyro AI Gateway")]
+#[command(name = env!("CARGO_BIN_NAME"), version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

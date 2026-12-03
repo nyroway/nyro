@@ -2,7 +2,7 @@
 
 [中文](rust-mcp_CN.md)
 
-LLM and MCP are composed by the same root `nyro` host. Use the [MCP YAML](rust-mcp.yaml) with `nyro proxy --config`, or save the same resource objects through the [control API](rust-serve.md).
+LLM and MCP are composed by the same root `openlynx` host. Use the [MCP YAML](rust-mcp.yaml) with `openlynx proxy --config`, or save the same resource objects through the [control API](rust-serve.md).
 
 An MCP resource `id: tools` exposes **`/mcp/tools`**. IDs are 1–64 ASCII letters, digits, hyphens or underscores. There is no configurable endpoint path. `upstream` references a `kind: mcp` pool; target `url` is the full MCP endpoint and `transport` is `streamable-http`. Pools support `weighted-roundrobin` and `weighted-random`. Selection is shared by MCP resources referencing the same pool.
 

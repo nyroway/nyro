@@ -3,7 +3,7 @@
 [中文](README_CN.md)
 
 Workload-neutral lifecycle and generation management for statically composed Rust applications.
-The experimental, source-built root `nyro proxy` uses this crate for its typed runtime generation
+The experimental, source-built root `openlynx proxy` uses this crate for its typed runtime generation
 and request leases. Existing `nyro-core`, released `nyro-server`, and Tauri request paths do not use
 it. The Rust API remains experimental.
 

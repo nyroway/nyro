@@ -183,7 +183,7 @@ def main():
     if os.name != "posix":
         print("proxy network smoke skipped: SIGHUP requires Unix")
         return
-    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/nyro").resolve()
+    binary = Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/openlynx").resolve()
     fixtures = Path(__file__).resolve().parent / "fixtures" / "transport"
     def tls(protocols):
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

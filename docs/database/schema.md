@@ -2,7 +2,7 @@
 
 The released legacy Server and desktop applications support **SQLite** (default), **PostgreSQL**, and **MySQL**, with the entity tables documented below. Their generated reference schemas remain [postgres.sql](../../deploy/schema/postgres.sql) and [mysql.sql](../../deploy/schema/mysql.sql).
 
-The experimental root [`nyro serve`](../standalone/rust-serve.md) uses a **separate, dedicated SQLite or PostgreSQL database** owned by `nyro-control`. It neither imports nor modifies the legacy tables. The legacy PostgreSQL and MySQL reference files do not describe the experimental control database; its PostgreSQL DDL is generated separately as [control-postgres.sql](../../deploy/schema/control-postgres.sql).
+The experimental root [`openlynx serve`](../standalone/rust-serve.md) uses a **separate, dedicated SQLite or PostgreSQL database** owned by `nyro-control`. It neither imports nor modifies the legacy tables. The legacy PostgreSQL and MySQL reference files do not describe the experimental control database; its PostgreSQL DDL is generated separately as [control-postgres.sql](../../deploy/schema/control-postgres.sql).
 
 ## Resource control database: schema version 2
 

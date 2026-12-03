@@ -3,7 +3,7 @@
 [English](README.md)
 
 为静态组装的 Rust 应用提供与业务无关的资源生命周期和运行时代际管理。
-实验性的源码构建根命令 `nyro proxy` 已使用本 crate 管理强类型运行代际和请求 lease。
+实验性的源码构建根命令 `openlynx proxy` 已使用本 crate 管理强类型运行代际和请求 lease。
 现有 `nyro-core`、已发布的 `nyro-server` 和 Tauri 请求路径仍不依赖它。Rust API 仍处于实验阶段。
 
 ## 职责边界

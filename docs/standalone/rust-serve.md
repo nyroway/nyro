@@ -2,14 +2,14 @@
 
 [中文](rust-serve_CN.md)
 
-The root `nyro` binary supports three deployments:
+The root `openlynx` binary supports three deployments:
 
 | Command | Configuration source | Role |
 |---|---|---|
-| `nyro proxy --config resources.yaml` | File, read once | Data plane |
-| `nyro serve --database control.db --admin-token-file admin.token` | Dedicated SQLite | Control plane |
-| `nyro serve --database control.db --admin-token-file admin.token --enable-proxy` | Dedicated SQLite + memory sync | Control and data plane |
-| `nyro proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP full snapshots | Remote data plane |
+| `openlynx proxy --config resources.yaml` | File, read once | Data plane |
+| `openlynx serve --database control.db --admin-token-file admin.token` | Dedicated SQLite | Control plane |
+| `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | Dedicated SQLite + memory sync | Control and data plane |
+| `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP full snapshots | Remote data plane |
 
 `serve` does not open a proxy listener unless `--enable-proxy` / `NYRO_ENABLE_PROXY=true` is supplied. There is no `--disable-proxy`. A new database starts with empty valid resources; no seed file or explicit publish step is needed. The old draft/snapshot database and old file structure are incompatible and refused. Use a new dedicated database. Released desktop/server stores are independent and are not migrated.
 
@@ -18,7 +18,7 @@ The root `nyro` binary supports three deployments:
 Create an admin token file containing 16–1024 visible ASCII characters. New SQLite files use Unix mode `0600`; existing files with group/other permissions are refused. Protect the directory and backups: upstream and consumer secrets are stored in plaintext JSON.
 
 ```sh
-nyro serve --database ./control.db --admin-token-file ./admin.token --enable-proxy
+openlynx serve --database ./control.db --admin-token-file ./admin.token --enable-proxy
 ```
 
 For PostgreSQL, replace `--database` with `--postgres-url-file /run/secrets/control-postgres-url`. The file contains a PostgreSQL URL for a dedicated UTF-8 database. TLS defaults to certificate/hostname verification; disabling TLS is limited to loopback fixtures. One control process owns the database connection; pooling/reconnection is not performed. See [schema](../database/schema.md).
@@ -54,7 +54,7 @@ Embedded proxy mode transfers typed snapshots over memory using the same applica
 For remote nodes, configure a dedicated loopback listener and a distinct token:
 
 ```sh
-nyro serve --database ./control.db --admin-token-file ./admin.token \
+openlynx serve --database ./control.db --admin-token-file ./admin.token \
   --sync-listen 127.0.0.1:19532 --sync-token-file ./sync.token
 ```
 
@@ -64,6 +64,6 @@ Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new rev
 
 ## Local verification
 
-Run `cargo test -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro` and `python3 tests/rust_resource_smoke.py`. The process test exercises file, remote HTTP and embedded memory deployments using local fixtures.
+Run `cargo test -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro --bin openlynx` and `python3 tests/rust_resource_smoke.py`. The process test exercises file, remote HTTP and embedded memory deployments using local fixtures.
 
 PostgreSQL integration requires an empty disposable database, supplied through `NYRO_TEST_CONTROL_POSTGRES_URL`: run `cargo test -p nyro-control --test resources postgres_resources -- --ignored`. The test leaves its resources in that database. It is not run without an explicit database setting.

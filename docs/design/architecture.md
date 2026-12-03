@@ -66,10 +66,10 @@ flowchart TD
 
 | 入口 | 行为 |
 |---|---|
-| `nyro proxy --config …` | 仅数据面；启动读一次文件 |
-| `nyro proxy --server …` | 仅数据面；HTTP 长轮询接收完整快照 |
-| `nyro serve` | 仅控制面；SQLite/Postgres 保存资源 |
-| `nyro serve --enable-proxy` | 控制面与数据面；通过 memory 共用应用循环 |
+| `openlynx proxy --config …` | 仅数据面；启动读一次文件 |
+| `openlynx proxy --server …` | 仅数据面；HTTP 长轮询接收完整快照 |
+| `openlynx serve` | 仅控制面；SQLite/Postgres 保存资源 |
+| `openlynx serve --enable-proxy` | 控制面与数据面；通过 memory 共用应用循环 |
 
 文件模式没有 SIGHUP、watch 或隐式重载。`serve` 不接收种子配置文件；新库可用空资源启动，管理 API 保存即分发，没有草稿与发布操作。
 

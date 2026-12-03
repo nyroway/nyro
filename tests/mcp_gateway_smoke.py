@@ -1,10 +1,9 @@
-"""Local process acceptance: cargo build -p nyro && python3 tests/mcp_gateway_smoke.py."""
+"""Exercise OpenLynx MCP with local upstreams. Run after cargo build -p nyro --bin openlynx."""
 import copy
 import http.client
 import json
 import os
 from pathlib import Path
-import signal
 import socket
 import subprocess
 import tempfile
@@ -39,7 +38,7 @@ def wait(predicate, process=None):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if process is not None and process.poll() is not None:
-            raise AssertionError(f"nyro exited: {process.returncode}")
+            raise AssertionError(f"openlynx exited: {process.returncode}")
         try:
             if predicate():
                 return
@@ -108,18 +107,31 @@ def run():
         with tempfile.TemporaryDirectory(prefix="nyro-mcp-") as directory:
             root = Path(directory)
             data, admin_port = port(), port()
-            config = {"server": {"listen": f"127.0.0.1:{data}"},
-                      "security": {"api_keys": [{"id": "client", "secret": CLIENT}]},
-                      "llm": {"providers": {"p": {"kind": "openai", "base_url": f"http://127.0.0.1:{upstream.server_port}/v1"}},
-                              "models": {"public": {"provider": "p", "upstream_model": "example", "workloads": ["chat"], "subjects": ["client"]}}},
-                      "mcp": {"request_timeout_ms": 1000, "servers": {name: {"transport": "http", "url": f"http://127.0.0.1:{upstream.server_port}/{name}",
-                              "bearer_token": UPSTREAM, "subjects": ["client"], "allowed_tools": tools}
-                              for name, tools in [("one", ["read", "stream", "drop"]), ("two", ["read"])]}}}
-            path = root / "nyro.yaml"
-            path.write_text(json.dumps(config))
+            listen = f"127.0.0.1:{data}"
+            upstream_base = f"http://127.0.0.1:{upstream.server_port}"
+            tools = {"one": ["read", "stream", "drop"], "two": ["read"]}
+            auth = {"type": "key-auth", "in": "header", "name": "Authorization", "prefix": "Bearer", "secret": UPSTREAM}
+            mcp_only = {
+                "version": 1,
+                "upstreams": [
+                    {"id": name, "kind": "mcp", "targets": [
+                        {"id": "primary", "transport": "streamable-http", "url": f"{upstream_base}/{name}", "auth": auth}
+                    ]} for name in tools
+                ],
+                "mcps": [{"id": name, "upstream": name, "allowed_tools": allowed} for name, allowed in tools.items()],
+                "consumers": [{"id": "client", "credentials": [{"id": "key", "type": "key-auth", "secret": CLIENT}],
+                               "grants": {"mcps": list(tools)}}],
+            }
+            config = copy.deepcopy(mcp_only)
+            config["upstreams"].append({"id": "chat", "kind": "llm", "targets": [
+                {"id": "primary", "protocol": "openai/chat-completions", "base_url": f"{upstream_base}/v1", "model": "example"}
+            ]})
+            config["models"] = [{"id": "public", "capability": "chat", "upstream": "chat"}]
+            config["consumers"][0]["grants"]["models"] = ["public"]
+            path = root / "resources.json"
             token = root / "admin-token"
             token.write_text(ADMIN)
-            binary = str(Path("target/debug/nyro").resolve())
+            binary = Path(__file__).resolve().parents[1] / "target/debug/openlynx"
             process = None
             log_path = root / "nyro.log"
             log = log_path.open("wb")
@@ -156,33 +168,34 @@ def run():
                     params["cursor"] = cursor
                 return request_http(data, "POST", f"/mcp/{server}", {"jsonrpc": "2.0", "id": 7, "method": method, "params": params}, headers)
 
-            def admin(method="GET", path="/admin/config", value=None):
+            def admin(method="GET", path="/v1/resources", value=None, expected=200):
                 status, _, body = request_http(admin_port, method, path, value, {"Authorization": f"Bearer {ADMIN}", "Content-Type": "application/json"})
-                assert status == 200, (status, body)
+                assert status == expected, (method, path, status, body)
                 return json.loads(body)
+
+            def add_resources(resources):
+                for kind in ("upstreams", "models", "mcps", "consumers"):
+                    for item in resources.get(kind, []):
+                        admin("POST", f"/v1/resources/{kind}", item)
 
             def chat():
                 return request_http(data, "POST", "/v1/chat/completions",
                                     {"model": "public", "messages": [{"role": "user", "content": "hello"}]},
                                     {"Authorization": f"Bearer {CLIENT}", "Content-Type": "application/json"})
 
-            empty = {"server": config["server"]}
-            mcp_only = copy.deepcopy(config)
-            del mcp_only["llm"]
+            empty = {"version": 1}
+            file_command = ["proxy", "--config", str(path), "--listen", listen]
             try:
                 for initial in [empty, mcp_only]:
                     path.write_text(json.dumps(initial))
-                    start(["proxy", "--config", str(path)])
+                    start(file_command)
                     assert chat()[0] == 404
                     status, _, body = request_http(data, "GET", "/v1/models")
                     assert status == 200 and json.loads(body)["data"] == []
-                    assert mcp()[0] == (200 if "mcp" in initial else 404)
+                    assert mcp()[0] == (200 if "mcps" in initial else 404)
                     stop()
-                path.write_text(json.dumps(empty))
-                start(["proxy", "--config", str(path)])
                 path.write_text(json.dumps(config))
-                process.send_signal(signal.SIGHUP)
-                wait(lambda: chat()[0] == 200 and mcp()[0] == 200, process)
+                start(file_command)
                 for server in ["one", "two"]:
                     status, _, body = mcp(server=server)
                     assert status == 200 and json.loads(body)["result"]["structuredContent"] == [1, 2], body
@@ -202,55 +215,48 @@ def run():
                 status, _, body = mcp(name="drop")
                 assert status >= 400 or "error" in json.loads(body)
                 assert Upstream.calls.count(("/one", "drop")) == 1
-                status, _, body = request_http(data, "POST", "/v1/chat/completions", {"model": "public", "messages": [{"role": "user", "content": "hello"}]}, {"Authorization": f"Bearer {CLIENT}", "Content-Type": "application/json"})
+                status, _, body = chat()
                 assert status == 200 and json.loads(body)["choices"][0]["message"]["content"] == "hello"
-                changed = copy.deepcopy(config)
-                changed["security"]["api_keys"][0]["secret"] = "replacement-client"
-                path.write_text(json.dumps(changed))
-                process.send_signal(signal.SIGHUP)
-                wait(lambda: mcp(method="server/discover", key="replacement-client")[0] == 200, process)
-                assert mcp()[0] == 401
-                changed["mcp"]["servers"]["one"]["subjects"] = ["missing"]
-                path.write_text(json.dumps(changed))
-                process.send_signal(signal.SIGHUP)
-                wait(lambda: "Configuration reload rejected" in log_path.read_text() or "reload failed" in log_path.read_text().lower(), process)
-                assert mcp(method="server/discover", key="replacement-client")[0] == 200
-                stop()
                 path.write_text(json.dumps(empty))
-                command = ["serve", "--database", str(root / "control.db"), "--admin-listen", f"127.0.0.1:{admin_port}", "--admin-token-file", str(token)]
-                start([*command, "--config", str(path)])
-                assert chat()[0] == 404 and mcp()[0] == 404
-                admin("PUT", value={"expected_revision": 1, "config": config})
-                assert chat()[0] == 404 and mcp()[0] == 404
-                admin("POST", "/admin/config/publish", {"revision": 2})
                 assert chat()[0] == 200 and mcp()[0] == 200
+                stop()
+                command = ["serve", "--database", str(root / "control.db"), "--admin-listen", f"127.0.0.1:{admin_port}",
+                           "--admin-token-file", str(token), "--enable-proxy", "--listen", listen]
+                start(command)
+                assert chat()[0] == 404 and mcp()[0] == 404
+                add_resources(config)
+                wait(lambda: chat()[0] == 200 and mcp()[0] == 200, process)
                 view = admin()
                 assert UPSTREAM not in json.dumps(view) and CLIENT not in json.dumps(view)
-                exported = admin(path="/admin/config/export")["draft"]["config"]
-                exported["mcp"]["servers"]["one"]["allowed_tools"] = ["stream"]
-                admin("PUT", value={"expected_revision": 2, "config": exported})
-                assert mcp()[0] == 200
-                admin("POST", "/admin/config/publish", {"revision": 3})
-                assert mcp()[0] == 403
+                consumer = copy.deepcopy(config["consumers"][0])
+                consumer["credentials"][0]["secret"] = "replacement-client"
+                admin("PUT", "/v1/resources/consumers/client", consumer)
+                wait(lambda: mcp(method="server/discover", key="replacement-client")[0] == 200, process)
+                assert mcp()[0] == 401
+                service = admin(path="/v1/resources/mcps/one")
+                admin("PUT", "/v1/resources/mcps/one", dict(service, upstream="missing"), expected=400)
+                assert mcp(key="replacement-client")[0] == 200
+                admin("PUT", "/v1/resources/mcps/one", dict(service, allowed_tools=["stream"]))
+                wait(lambda: mcp(key="replacement-client")[0] == 403, process)
                 stop()
                 start(command)
-                assert mcp()[0] == 403 and mcp(server="two")[0] == 200
-                admin("PUT", value={"expected_revision": 3, "config": empty})
-                admin("POST", "/admin/config/publish", {"revision": 4})
-                assert chat()[0] == 404 and mcp()[0] == 404
+                assert mcp(key="replacement-client")[0] == 403 and mcp(server="two", key="replacement-client")[0] == 200
+                for kind in ("consumers", "mcps", "models", "upstreams"):
+                    for item in config[kind]:
+                        admin("DELETE", f"/v1/resources/{kind}/{item['id']}")
+                wait(lambda: chat()[0] == 404 and mcp()[0] == 404, process)
                 stop()
                 start(command)
                 assert chat()[0] == 404 and mcp()[0] == 404
-                admin("PUT", value={"expected_revision": 4, "config": mcp_only})
-                admin("POST", "/admin/config/publish", {"revision": 5})
-                assert chat()[0] == 404 and mcp()[0] == 200
+                add_resources(mcp_only)
+                wait(lambda: chat()[0] == 404 and mcp()[0] == 200, process)
                 stop()
                 start(command)
                 assert chat()[0] == 404 and mcp()[0] == 200
                 stop()
                 log.flush()
                 logs = log_path.read_text()
-                for secret in [CLIENT, UPSTREAM, RESULT]:
+                for secret in [CLIENT, UPSTREAM, RESULT, ADMIN, "replacement-client"]:
                     assert secret not in logs, "sensitive data found in logs"
             except Exception:
                 log.flush()

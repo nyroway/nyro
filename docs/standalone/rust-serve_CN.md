@@ -2,14 +2,14 @@
 
 [English](rust-serve.md)
 
-根 `nyro` 二进制支持以下部署：
+根 `openlynx` 二进制支持以下部署：
 
 | 命令 | 配置来源 | 角色 |
 |---|---|---|
-| `nyro proxy --config resources.yaml` | 启动时读取文件 | 独立数据面 |
-| `nyro serve --database control.db --admin-token-file admin.token` | 独立 SQLite | 独立控制面 |
-| `nyro serve --database control.db --admin-token-file admin.token --enable-proxy` | SQLite + memory 同步 | 控制面和数据面 |
-| `nyro proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP 完整快照 | 远程数据面 |
+| `openlynx proxy --config resources.yaml` | 启动时读取文件 | 独立数据面 |
+| `openlynx serve --database control.db --admin-token-file admin.token` | 独立 SQLite | 独立控制面 |
+| `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | SQLite + memory 同步 | 控制面和数据面 |
+| `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP 完整快照 | 远程数据面 |
 
 `serve` 默认不监听代理端口，需显式提供 `--enable-proxy` / `NYRO_ENABLE_PROXY=true`。不提供 `--disable-proxy`。新数据库以合法空资源启动，无需种子文件或发布操作。旧草稿／快照数据库和旧资源文件格式不兼容，会被拒绝；应使用新的独立数据库。已发布桌面／服务端数据库不受影响，也不自动迁移。
 
@@ -18,7 +18,7 @@
 管理 token 文件应包含 16–1024 个可见 ASCII 字符。新 SQLite 文件的 Unix 权限为 `0600`；已有文件向组或其他用户开放权限时拒绝启动。数据库嵌套 JSON 保存明文凭证，请保护目录及备份。
 
 ```sh
-nyro serve --database ./control.db --admin-token-file ./admin.token --enable-proxy
+openlynx serve --database ./control.db --admin-token-file ./admin.token --enable-proxy
 ```
 
 PostgreSQL 使用 `--postgres-url-file /run/secrets/control-postgres-url` 替代 `--database`，文件内保存独立 UTF-8 数据库的连接 URL。默认验证 TLS 证书和主机名，仅回环测试可禁用 TLS。一个控制进程独占连接，无连接池或自动重连。见[数据库结构](../database/schema.md)。
@@ -54,7 +54,7 @@ GET 不返回 `secret`，改为 `has_secret: true`。PUT 省略 secret 时保留
 远程节点需要独立回环监听和不同于管理 token 的同步 token：
 
 ```sh
-nyro serve --database ./control.db --admin-token-file ./admin.token \
+openlynx serve --database ./control.db --admin-token-file ./admin.token \
   --sync-listen 127.0.0.1:19532 --sync-token-file ./sync.token
 ```
 
@@ -66,6 +66,6 @@ nyro serve --database ./control.db --admin-token-file ./admin.token \
 
 ## 本地验证
 
-运行 `cargo test -p nyro-control -p nyro-sync -p nyro`，然后 `cargo build -p nyro` 和 `python3 tests/rust_resource_smoke.py`。进程测试使用本地模拟上游，覆盖文件、远程 HTTP 和内嵌 memory 部署。
+运行 `cargo test -p nyro-control -p nyro-sync -p nyro`，然后 `cargo build -p nyro --bin openlynx` 和 `python3 tests/rust_resource_smoke.py`。进程测试使用本地模拟上游，覆盖文件、远程 HTTP 和内嵌 memory 部署。
 
 PostgreSQL 集成测试需要通过 `NYRO_TEST_CONTROL_POSTGRES_URL` 明确指定一个空的临时数据库，再运行 `cargo test -p nyro-control --test resources postgres_resources -- --ignored`。测试会在该库保留测试资源；没有明确的数据库设置时不会执行。

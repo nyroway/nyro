@@ -79,7 +79,7 @@ def main(postgres_url_file=None, publication_fault=None):
             token = root / 'admin-token'
             token.write_text(ADMIN + '\n')
             database_args = ['--postgres-url-file', str(postgres_url_file)] if postgres_url_file else ['--database', str(root / 'control.db')]
-            command = [str(Path('target/debug/nyro').resolve()), 'serve', *database_args, '--admin-listen', f'127.0.0.1:{admin_port}', '--admin-token-file', str(token)]
+            command = [str(Path('target/debug/openlynx').resolve()), 'serve', *database_args, '--admin-listen', f'127.0.0.1:{admin_port}', '--admin-token-file', str(token)]
             process = None
             def admin(method='GET', path='/admin/config', body=None, key=ADMIN, expected=200):
                 connection = http.client.HTTPConnection('127.0.0.1', admin_port, timeout=15)

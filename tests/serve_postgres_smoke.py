@@ -37,7 +37,7 @@ def startup_rejections(root):
     ]:
         source.write_text(url)
         result = subprocess.run(
-            ['target/debug/nyro', 'serve', '--postgres-url-file', str(source),
+            ['target/debug/openlynx', 'serve', '--postgres-url-file', str(source),
              '--admin-token-file', str(token)], env=env, capture_output=True, timeout=10)
         assert result.returncode != 0
         output = result.stdout + result.stderr
