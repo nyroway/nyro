@@ -8,6 +8,11 @@ models:
     api_base: env.MY_CHAT_ENDPOINT
     api_key: env.MY_CHAT_API_KEY
 
+mcps:
+  - id: docs
+    url: http://127.0.0.1:8000/mcp
+    allowed_tools: [search]
+
 keys:
   - id: local
     key: env.OPENLYNX_CLIENT_KEY

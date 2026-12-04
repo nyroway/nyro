@@ -47,9 +47,9 @@ models:
     api_key: env.MY_CHAT_API_KEY
 ```
 
-设置 `MY_CHAT_API_KEY` 后运行 `openlynx serve --config gateway.yaml`。网关在启动时读取一次文件，默认监听 `127.0.0.1:19530`，可用 `--listen` 指定地址。该模式提供模型与健康检查接口，控制台和管理路径返回 404。
+设置 `MY_CHAT_API_KEY` 后运行 `openlynx serve --config gateway.yaml`。网关在启动时读取一次文件，默认监听 `127.0.0.1:19530`，可用 `--listen` 指定地址。模型、MCP 服务和健康检查共用该端口，控制台和管理路径返回 404。
 
-省略 `keys` 或填写 `[]` 时，网关创建或复用 `~/.openlynx/client.key`，客户端使用文件中的密钥。Unix 上新文件的权限为 `0600`，Windows 上通过访问控制列表将访问权限限定给当前用户。也可以在 `keys` 中为每个客户端密钥填写 `id` 和 `key`，每个有效密钥都能调用所有已配置模型。完整写成 `env.MY_CHAT_API_KEY` 的值在启动时从环境变量读取，变量缺失或为空会导致启动失败。
+省略 `keys` 或填写 `[]` 时，网关创建或复用 `~/.openlynx/client.key`，客户端使用文件中的密钥。Unix 上新文件的权限为 `0600`，Windows 上通过访问控制列表将访问权限限定给当前用户。也可以在 `keys` 中为每个客户端密钥填写 `id` 和 `key`。每个有效密钥都能访问所有已配置的模型和 MCP 服务，每个服务单独限定可用工具。完整写成 `env.MY_CHAT_API_KEY` 的值在启动时从环境变量读取，变量缺失或为空会导致启动失败。
 
 ```sh
 curl http://127.0.0.1:19530/v1/models \
@@ -59,6 +59,20 @@ curl http://127.0.0.1:19530/v1/models \
 客户端使用的模型名为 `my-chat`。无前缀的 `my-chat` 也是自定义模型。完整 `api_base` 的路径末尾支持 `/chat/completions`、`/responses`、`/messages`、`/embeddings` 或 `/models/<上游模型名>:generateContent`。网关保留路径前缀和查询参数。配置 Gemini 时在 URL 中填写实际的上游模型名，`alt` 由网关管理。流式请求会自动使用 streamGenerateContent 并添加 `alt=sse`。解析后的公开模型名必须唯一。
 
 在 YAML 中使用内置厂商时，在 `providers` 中填写厂商的 `id` 和 `api_key`，在 `models` 中添加模型，例如 `deepseek/deepseek-flash`。YAML 中的密钥可以引用自选的环境变量。[完整 YAML 示例](openlynx.yaml)
+
+### MCP 服务
+
+以下配置可以单独启动一个 MCP 服务。也可以在同一文件中添加 `models`。
+
+```yaml
+mcps:
+  - id: docs
+    url: https://tools.example.com/mcp
+    api_key: env.DOCS_MCP_TOKEN
+    allowed_tools: [search, read]
+```
+
+将 MCP 客户端指向 `http://127.0.0.1:19530/mcp/docs`，通过 `Authorization: Bearer <key>` 发送网关客户端密钥。上游 Streamable HTTP 端点的 `url` 由 HTTP(S) 协议、主机、可选端口和路径组成。上游需要 Bearer 凭证时填写 `api_key`，允许无凭证访问时可省略。每个服务的 `allowed_tools` 至少包含一个完整工具名。`tools/list` 只列出允许的工具，调用列表外工具会收到 HTTP 403。网关支持无状态协议版本 `2026-07-28`。[MCP 协议与传输](rust-mcp_CN.md)
 
 ## 资源配置版部署
 

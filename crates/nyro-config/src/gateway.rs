@@ -3,6 +3,7 @@ use crate::compile::Compiled;
 use anyhow::{Context, Result, bail, ensure};
 use nyro_authn::{KeyAuth, KeyCredential};
 use nyro_llm::{config as llm, runtime::Policies};
+use nyro_mcp::config as mcp;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 
@@ -15,7 +16,10 @@ const DEFAULT_UPSTREAM_KEY_ENV: &str = "OPENLYNX_API_KEY";
 pub struct Config {
     #[serde(default)]
     providers: Vec<Provider>,
+    #[serde(default)]
     models: Vec<Model>,
+    #[serde(default)]
+    mcps: Vec<Mcp>,
     #[serde(default)]
     keys: Vec<ClientKey>,
 }
@@ -33,6 +37,15 @@ struct Model {
     id: String,
     api_base: Option<String>,
     api_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mcp {
+    id: String,
+    url: String,
+    api_key: Option<String>,
+    allowed_tools: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -78,6 +91,7 @@ impl Config {
                 api_base,
                 api_key,
             }],
+            mcps: Vec::new(),
             keys: Vec::new(),
         })
     }
@@ -119,7 +133,10 @@ impl Config {
     }
 
     pub fn compile(self, default_key: impl FnOnce() -> Result<String>) -> Result<Compiled> {
-        ensure!(!self.models.is_empty(), "at least one model is required");
+        ensure!(
+            !self.models.is_empty() || !self.mcps.is_empty(),
+            "at least one model or MCP service is required"
+        );
         let mut config = llm::Config::default();
         for provider in self.providers {
             let definition =
@@ -187,6 +204,25 @@ impl Config {
             );
         }
         config.validate()?;
+        let mut mcp = mcp::Config::default();
+        for service in self.mcps {
+            ensure!(
+                !mcp.servers.contains_key(&service.id),
+                "duplicate MCP service ID"
+            );
+            mcp.servers.insert(
+                service.id,
+                mcp::Server {
+                    transport: mcp::Transport::Http,
+                    url: service.url,
+                    bearer_token: service.api_key,
+                    auth: None,
+                    subjects: vec![LOCAL_SUBJECT.into()],
+                    allowed_tools: service.allowed_tools,
+                },
+            );
+        }
+        mcp.validate()?;
         let mut keys = self.keys;
         if keys.is_empty() {
             keys.push(ClientKey {
@@ -222,7 +258,7 @@ impl Config {
                 ..Default::default()
             },
             options: Default::default(),
-            mcp: Default::default(),
+            mcp,
             mcp_policies: Default::default(),
         })
     }

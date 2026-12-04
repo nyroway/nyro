@@ -30,8 +30,7 @@ impl ServerHandler for Handler {
             self.config.clone(),
             self.server.clone(),
             Operation::List(params),
-            ctx.peer,
-            ctx.ct,
+            ctx,
             self.deadline,
         )
         .await?
@@ -42,7 +41,7 @@ impl ServerHandler for Handler {
     }
     async fn call_tool(
         &self,
-        mut params: CallToolRequestParams,
+        params: CallToolRequestParams,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let headers = ctx
@@ -50,14 +49,12 @@ impl ServerHandler for Handler {
             .get::<axum::http::request::Parts>()
             .map(|parts| parts.headers.clone())
             .unwrap_or_default();
-        params.meta = Some(ctx.meta);
         match upstream::run(
             self.http.clone(),
             self.config.clone(),
             self.server.clone(),
             Operation::Call(params, headers),
-            ctx.peer,
-            ctx.ct,
+            ctx,
             self.deadline,
         )
         .await?
