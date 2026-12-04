@@ -76,7 +76,7 @@ class Upstream(BaseHTTPRequestHandler):
             if method == "server/discover":
                 result = {"resultType": "complete", "supportedVersions": [REVISION], "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private"}
             elif method == "tools/list":
-                names = ["read", "stream", "drop"] if value["params"].get("cursor") else ["hidden"]
+                names = ["read", "stream", "drop", "broken"] if value["params"].get("cursor") else ["hidden"]
                 result = {"tools": [{"name": name, "inputSchema": {"type": "object"}} for name in names]}
                 if names == ["hidden"]:
                     result["nextCursor"] = "next-page"
@@ -88,6 +88,8 @@ class Upstream(BaseHTTPRequestHandler):
                     self.connection.close()
                     return
                 result = {"resultType": "complete", "content": [{"type": "text", "text": RESULT}], "structuredContent": [1, 2]}
+                if value["params"]["name"] == "broken":
+                    result["isError"] = True
             else:
                 raise AssertionError(method)
             result = {"jsonrpc": "2.0", "id": value["id"], "result": result}

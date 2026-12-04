@@ -53,6 +53,21 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
 
 保存成功后，新请求立即使用已持久化的配置，在途请求按开始时的配置完成。校验失败时，数据库和当前生效的配置均保持原状。模型端点无效时，错误响应会说明原因，并隐藏凭证和查询参数值。
 
+### 请求日志与设置
+
+SQLite 在每个 LLM 或 MCP 客户端请求结束时记录一行，涵盖被拒绝的请求和中断的流。一次 LLM 请求的多次上游尝试计入同一行。LLM 日志包含公开模型名、客户端协议和已知 token 用量。用量未知时返回 `null`，上游明确报告零时返回 `0`。MCP 日志包含已识别的服务、方法和允许调用的工具名。工具返回 `isError: true` 时，即使 HTTP 状态为 200，`outcome` 也是 `tool_error`。日志仅保存元数据。
+
+| 本地管理请求 | 返回结果 |
+|---|---|
+| `GET /console/api/v1/logs` | 按 ID 倒序返回，默认 50 条。用 `kind=llm` 或 `kind=mcp` 筛选，`limit` 可取 1 至 200，下一页传 `before=<上一页最后一条的ID>`。 |
+| `GET /console/api/v1/logs/summary` | 返回保留期内的请求数 `requests`、有用量的请求数 `requests_with_usage` 和已知 token 用量之和 `total_tokens`。也支持 `kind` 筛选。 |
+| `GET /console/api/v1/settings` | 返回 `log_retention_days`，默认 7 天。 |
+| `PUT /console/api/v1/settings` | 接收 `{"log_retention_days":14}`，天数为正整数。缩短保留期会立即清理过期记录。 |
+
+例如，`curl -sS 'http://127.0.0.1:19530/console/api/v1/logs?kind=mcp&limit=10'` 可以读取最近十次 MCP 请求。网关启动时和运行期间每小时清理一次过期日志，查询始终使用当前保留期。已有较早的开发版数据库时，可以用 `openlynx --database ./openlynx-dev.db` 指定一个新文件试用。
+
+如果 SQLite 写入某条请求记录失败，网关会在进程日志中报告错误。本次运行的历史记录已经不完整，后续日志和统计查询会返回 HTTP 503。
+
 ## 单模型快速启动
 
 设置环境变量 `DEEPSEEK_API_KEY` 后，运行以下命令，在前台启动网关。客户端的模型名填写 `deepseek-flash`。

@@ -718,7 +718,15 @@ fn native_stop(s: &str) -> Result<String, CodecError> {
     }
     .into())
 }
-fn usage(u: w::Usage) -> Result<Usage, CodecError> {
+fn usage(usage: Option<w::Usage>) -> Result<Option<Usage>, CodecError> {
+    let Some(u) = usage else { return Ok(None) };
+    // Cache and thought details alone cannot establish the request's token counts.
+    if u.prompt_token_count.is_none()
+        && u.candidates_token_count.is_none()
+        && u.total_token_count.is_none()
+    {
+        return Ok(None);
+    }
     let prompt_tokens = u.prompt_token_count.unwrap_or(0);
     // Gemini candidates exclude thoughts; the IR completion count includes them.
     let completion_tokens = u
@@ -735,7 +743,7 @@ fn usage(u: w::Usage) -> Result<Usage, CodecError> {
     {
         return Err(bad("inconsistent token counts"));
     }
-    Ok(Usage {
+    Ok(Some(Usage {
         prompt_tokens,
         completion_tokens,
         total_tokens,
@@ -750,7 +758,7 @@ fn usage(u: w::Usage) -> Result<Usage, CodecError> {
             accepted_prediction_tokens: None,
             rejected_prediction_tokens: None,
         }),
-    })
+    }))
 }
 fn native_usage(u: &Usage) -> Result<w::Usage, CodecError> {
     if u.cache_creation.is_some() {
@@ -879,7 +887,7 @@ pub fn decode_chat_response(v: Value) -> Result<ChatResponse, CodecError> {
         created: 0,
         model: w.model_version.unwrap_or_default(),
         choices,
-        usage: w.usage_metadata.map(usage).transpose()?,
+        usage: usage(w.usage_metadata)?,
         system_fingerprint: None,
         service_tier: None,
     })
@@ -1094,10 +1102,15 @@ impl StreamDecoder {
                 logprobs: None,
             });
         }
-        if chunk.choices.is_empty() && w.usage_metadata.is_none() {
-            return Err(bad("empty Gemini stream event"));
+        let has_metadata = w.usage_metadata.is_some();
+        let usage = usage(w.usage_metadata)?;
+        if chunk.choices.is_empty() && usage.is_none() {
+            return if has_metadata {
+                Ok(Vec::new())
+            } else {
+                Err(bad("empty Gemini stream event"))
+            };
         }
-        let usage = w.usage_metadata.map(usage).transpose()?;
         // Splitting must not multiply a large identity by an unbounded part count.
         let per_part = std::mem::size_of::<ChatChunk>()
             + std::mem::size_of::<StreamChoice>()

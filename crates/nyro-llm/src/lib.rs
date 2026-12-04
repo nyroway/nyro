@@ -4,7 +4,7 @@ mod binding;
 pub mod config;
 pub mod health;
 mod ingress;
-mod observation;
+pub mod observation;
 mod provider;
 mod router;
 pub mod runtime;

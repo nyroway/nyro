@@ -15,59 +15,86 @@ pub(super) struct Endpoint {
     pub(super) streaming: bool,
 }
 
-pub(super) fn kind(path: &str) -> ProviderKind {
-    if path == "/v1/messages" {
-        ProviderKind::Anthropic
-    } else if path.starts_with("/v1beta/models/") || path.starts_with("/v1/models/") {
-        ProviderKind::Gemini
-    } else {
-        ProviderKind::Openai
-    }
+#[derive(Clone, Copy)]
+pub(super) enum Route {
+    Models,
+    Inference(ChatFormat, Workload),
+    Unknown,
 }
 
-impl Endpoint {
-    pub(super) fn parse(uri: &Uri, method: &Method) -> Result<Self, Failure> {
-        let path = uri.path();
-        let kind = kind(path);
-        let (workload, model, streaming) = match path {
-            "/v1/chat/completions" | "/v1/responses" | "/v1/messages" => {
-                (Workload::Chat, None, false)
+impl Route {
+    pub(super) fn identify(path: &str) -> Self {
+        match path {
+            "/v1/models" => Self::Models,
+            "/v1/chat/completions" => Self::Inference(ChatFormat::OpenAiChat, Workload::Chat),
+            "/v1/responses" => Self::Inference(ChatFormat::OpenAiResponses, Workload::Chat),
+            "/v1/embeddings" => Self::Inference(ChatFormat::OpenAiChat, Workload::Embedding),
+            "/v1/messages" => Self::Inference(ChatFormat::Anthropic, Workload::Chat),
+            path if path.starts_with("/v1beta/models/") || path.starts_with("/v1/models/") => {
+                Self::Inference(ChatFormat::Gemini, Workload::Chat)
             }
-            "/v1/embeddings" => (Workload::Embedding, None, false),
-            _ => {
-                let model_path = path
-                    .strip_prefix("/v1beta/models/")
-                    .or_else(|| path.strip_prefix("/v1/models/"))
-                    .ok_or_else(|| {
-                        Failure::new(StatusCode::NOT_FOUND, "not_found", "Unknown endpoint")
-                    })?;
-                let (model, action) = model_path
-                    .rsplit_once(':')
-                    .ok_or_else(|| Failure::invalid("Invalid Gemini model endpoint"))?;
-                // This is the public lookup key. Upstream Gemini resource names are validated separately.
-                let model = percent_encoding::percent_decode_str(model)
-                    .decode_utf8()
-                    .map_err(|_| Failure::invalid("Invalid Gemini model alias"))?;
-                if model.trim() != model
-                    || model.contains(['%', '\\'])
-                    || model.chars().any(char::is_control)
-                    || model.split('/').any(|part| matches!(part, "" | "." | ".."))
-                {
-                    return Err(Failure::invalid("Invalid Gemini model alias"));
+            _ => Self::Unknown,
+        }
+    }
+
+    pub(super) fn protocol(self) -> &'static str {
+        match self {
+            Self::Models => "openai_models",
+            Self::Inference(format, workload) => crate::observation::protocol(format, workload),
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub(super) fn kind(self) -> ProviderKind {
+        match self {
+            Self::Inference(ChatFormat::Anthropic, _) => ProviderKind::Anthropic,
+            Self::Inference(ChatFormat::Gemini, _) => ProviderKind::Gemini,
+            _ => ProviderKind::Openai,
+        }
+    }
+
+    pub(super) fn parse(self, uri: &Uri, method: &Method) -> Result<Endpoint, Failure> {
+        let Self::Inference(format, workload) = self else {
+            return Err(Failure::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "Unknown endpoint",
+            ));
+        };
+        let kind = self.kind();
+        let (model, streaming) = if format == ChatFormat::Gemini {
+            let (_, model_path) = uri
+                .path()
+                .split_once("/models/")
+                .expect("recognized Gemini path");
+            let (model, action) = model_path
+                .rsplit_once(':')
+                .ok_or_else(|| Failure::invalid("Invalid Gemini model endpoint"))?;
+            // This is the public lookup key. Upstream Gemini resource names are validated separately.
+            let model = percent_encoding::percent_decode_str(model)
+                .decode_utf8()
+                .map_err(|_| Failure::invalid("Invalid Gemini model alias"))?;
+            if model.trim() != model
+                || model.contains(['%', '\\'])
+                || model.chars().any(char::is_control)
+                || model.split('/').any(|part| matches!(part, "" | "." | ".."))
+            {
+                return Err(Failure::invalid("Invalid Gemini model alias"));
+            }
+            let streaming = match action {
+                "generateContent" => false,
+                "streamGenerateContent" => true,
+                _ => {
+                    return Err(Failure::new(
+                        StatusCode::NOT_FOUND,
+                        "not_found",
+                        "Unknown endpoint",
+                    ));
                 }
-                let streaming = match action {
-                    "generateContent" => false,
-                    "streamGenerateContent" => true,
-                    _ => {
-                        return Err(Failure::new(
-                            StatusCode::NOT_FOUND,
-                            "not_found",
-                            "Unknown endpoint",
-                        ));
-                    }
-                };
-                (Workload::Chat, Some(model.into_owned()), streaming)
-            }
+            };
+            (Some(model.into_owned()), streaming)
+        } else {
+            (None, false)
         };
         if method != Method::POST {
             return Err(Failure::new(
@@ -77,20 +104,17 @@ impl Endpoint {
             ));
         }
         validate_query(uri, kind, streaming)?;
-        Ok(Self {
+        Ok(Endpoint {
             kind,
-            format: match kind {
-                ProviderKind::Openai if path == "/v1/responses" => ChatFormat::OpenAiResponses,
-                ProviderKind::Openai => ChatFormat::OpenAiChat,
-                ProviderKind::Anthropic => ChatFormat::Anthropic,
-                ProviderKind::Gemini => ChatFormat::Gemini,
-            },
+            format,
             workload,
             model,
             streaming,
         })
     }
+}
 
+impl Endpoint {
     pub(super) fn decode(&self, value: Value) -> Result<Request, Failure> {
         let result = match (self.format, self.workload) {
             (ChatFormat::OpenAiChat, Workload::Embedding) => {

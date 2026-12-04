@@ -1,7 +1,7 @@
 //! Request/attempt observations checked through HTTP and tracing boundaries.
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::{Body, HttpBody, to_bytes},
     http::{Request, Response},
     routing::post,
 };
@@ -10,12 +10,13 @@ use nyro_authn::KeyAuth;
 use nyro_limit::ConcurrencyLimit;
 use nyro_llm::{
     config::Config,
+    observation::{RequestLog, RequestObserver},
     runtime::{Options, Runtime, SharedResources},
 };
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
@@ -213,6 +214,20 @@ fn runtime_with_budget(config: Config, options: Options, budget: u64) -> Runtime
 fn request(streaming: bool) -> Request<Body> {
     Request::builder().method("POST").uri("/v1/chat/completions").header("content-type", "application/json").header("x-request-id", "client-secret-id").body(Body::from(json!({"model":"public","messages":[{"role":"user","content":"prompt-secret"}],"stream":streaming}).to_string())).unwrap()
 }
+fn observe(request: &mut Request<Body>) -> mpsc::Receiver<RequestLog> {
+    let (sender, receiver) = mpsc::channel();
+    let observer: RequestObserver = Arc::new(move |log| sender.send(log).unwrap());
+    request.extensions_mut().insert(observer);
+    receiver
+}
+fn only_log(receiver: mpsc::Receiver<RequestLog>) -> RequestLog {
+    let log = receiver.try_recv().expect("request finished");
+    assert_eq!(
+        receiver.try_recv().unwrap_err(),
+        mpsc::TryRecvError::Disconnected
+    );
+    log
+}
 async fn consume(response: Response<Body>) -> String {
     String::from_utf8(
         to_bytes(response.into_body(), 65536)
@@ -384,11 +399,18 @@ async fn zero_missing_invalid_usage_are_distinct_with_and_without_quota() {
             );
             let upstream = upstream(Reply::Json(answer(usage))).await;
             let runtime = runtime(config(&[&upstream], quota), Options::default());
-            let response = runtime
-                .handle(request(false), CancellationToken::new())
-                .await;
+            let mut input = request(false);
+            let logs = observe(&mut input);
+            let response = runtime.handle(input, CancellationToken::new()).await;
             assert_eq!(response.status(), status);
             consume(response).await;
+            let log = only_log(logs);
+            assert_eq!(log.usage_state, state);
+            let count = if state == "complete" { Some(0) } else { None };
+            assert_eq!(
+                (log.input_tokens, log.output_tokens, log.total_tokens),
+                (count, count, count)
+            );
             let summary = events.request();
             assert_eq!(summary.get("usage_state"), state);
             assert_eq!(
@@ -424,11 +446,23 @@ async fn retry_summary_correlates_attempts_and_separates_observed_from_charged_t
     let first = upstream(Reply::Status(503)).await;
     let second = upstream(Reply::Json(answer(usage()))).await;
     let runtime = runtime(config(&[&first, &second], Some(100)), Options::default());
-    let response = runtime
-        .handle(request(false), CancellationToken::new())
-        .await;
+    let mut input = request(false);
+    let logs = observe(&mut input);
+    let response = runtime.handle(input, CancellationToken::new()).await;
     assert_eq!(response.status(), 200);
+    assert_eq!(logs.try_recv().unwrap_err(), mpsc::TryRecvError::Empty);
     consume(response).await;
+    let log = only_log(logs);
+    assert_eq!(log.model.as_deref(), Some("public"));
+    assert_eq!(
+        (log.protocol, log.outcome, log.status),
+        ("openai_chat", "complete", 200)
+    );
+    assert_eq!(log.usage_state, "partial");
+    assert_eq!(
+        (log.input_tokens, log.output_tokens, log.total_tokens),
+        (Some(3), Some(2), Some(5))
+    );
     let summary = events.request();
     assert_eq!(summary.number("attempts"), 2);
     assert_eq!(summary.get("backend"), "b1");
@@ -489,10 +523,18 @@ async fn local_rejections_have_no_attempt_and_do_not_log_untrusted_model_or_cred
                 .headers_mut()
                 .insert("authorization", "Bearer credential-secret".parse().unwrap());
         }
+        let logs = observe(&mut input);
         let response = runtime.handle(input, CancellationToken::new()).await;
         assert!(response.status().is_client_error());
         assert!(response.headers().contains_key("x-request-id"));
         consume(response).await;
+        let log = only_log(logs);
+        assert_eq!(log.usage_state, "not_attempted");
+        assert_eq!(log.total_tokens, None);
+        assert_eq!(
+            log.model.as_deref(),
+            (rejection != "unknown_model").then_some("public")
+        );
         let summary = events.request();
         assert_eq!(summary.number("attempts"), 0);
         assert_eq!(summary.get("usage_state"), "not_attempted");
@@ -514,6 +556,55 @@ async fn local_rejections_have_no_attempt_and_do_not_log_untrusted_model_or_cred
             assert!(!serialized.contains(secret));
         }
     }
+}
+
+#[tokio::test]
+async fn request_observer_knows_client_protocol_before_path_and_credential_validation() {
+    let runtime = runtime(Config::default(), Options::default());
+    for (path, protocol, status) in [
+        ("/v1/models?key=secret", "openai_models", 401),
+        ("/v1/responses", "openai_responses", 405),
+        ("/v1/embeddings", "openai_embedding", 405),
+        ("/v1/messages", "anthropic", 405),
+        ("/v1beta/models/secret:unknown", "gemini", 404),
+        ("/secret", "unknown", 404),
+    ] {
+        let mut input = Request::builder().uri(path).body(Body::empty()).unwrap();
+        let logs = observe(&mut input);
+        let response = runtime.handle(input, CancellationToken::new()).await;
+        assert_eq!(response.status(), status);
+        consume(response).await;
+        let log = only_log(logs);
+        assert_eq!(
+            (log.protocol, log.status, log.outcome),
+            (protocol, status, "error")
+        );
+        assert_eq!(
+            (log.model, log.usage_state, log.total_tokens),
+            (None, "not_attempted", None)
+        );
+    }
+}
+
+#[tokio::test]
+async fn head_rejection_completes_when_the_response_is_dropped_without_polling() {
+    let runtime = runtime(Config::default(), Options::default());
+    let mut input = Request::builder()
+        .method("HEAD")
+        .uri("/v1/chat/completions")
+        .body(Body::empty())
+        .unwrap();
+    let logs = observe(&mut input);
+    let response = runtime.handle(input, CancellationToken::new()).await;
+    assert_eq!(response.status(), 405);
+    let empty = response.body().is_end_stream();
+    drop(response);
+    let log = only_log(logs);
+    assert_eq!(
+        (log.protocol, log.outcome, log.status, log.usage_state),
+        ("openai_chat", "error", 405, "not_attempted")
+    );
+    assert!(empty);
 }
 
 #[tokio::test]
@@ -552,12 +643,19 @@ async fn aborting_handle_future_finalizes_request_and_attempt_once_before_header
         tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
     let upstream = upstream(Reply::Slow).await;
     let runtime = runtime(config(&[&upstream], Some(100)), Options::default());
-    let mut pending = Box::pin(runtime.handle(request(false), CancellationToken::new()));
+    let mut input = request(false);
+    let logs = observe(&mut input);
+    let mut pending = Box::pin(runtime.handle(input, CancellationToken::new()));
     tokio::select! {
         _ = &mut pending => panic!("slow upstream must remain pending"),
         _ = upstream.called() => {},
     }
     drop(pending);
+    let log = only_log(logs);
+    assert_eq!(
+        (log.status, log.outcome, log.usage_state, log.total_tokens),
+        (0, "cancelled", "missing", None)
+    );
     let summary = events.request();
     assert_eq!(summary.number("status"), 0);
     assert_eq!(summary.get("outcome"), "cancelled");
@@ -601,6 +699,7 @@ async fn cancelling_stream_retains_last_usage_and_charges_fallback_once() {
     let cancellation = CancellationToken::new();
     let mut input = request(true);
     *input.body_mut() = Body::from(json!({"model":"public","messages":[{"role":"user","content":"prompt-secret"}],"stream":true,"stream_options":{"include_usage":true}}).to_string());
+    let logs = observe(&mut input);
     let response = runtime.handle(input, cancellation.clone()).await;
     let mut body = response.into_body().into_data_stream();
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -620,6 +719,15 @@ async fn cancelling_stream_retains_last_usage_and_charges_fallback_once() {
             .is_err()
     );
     drop(body);
+    let log = only_log(logs);
+    assert_eq!(
+        (log.status, log.outcome, log.usage_state),
+        (200, "cancelled", "partial")
+    );
+    assert_eq!(
+        (log.input_tokens, log.output_tokens, log.total_tokens),
+        (Some(0), Some(5), Some(5))
+    );
     let summary = events.request();
     assert_eq!(summary.get("outcome"), "cancelled");
     assert_eq!(summary.get("delivery_outcome"), "cancelled");

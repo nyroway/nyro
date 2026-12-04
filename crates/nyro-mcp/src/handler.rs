@@ -3,7 +3,10 @@ use crate::{
     upstream::{self, Operation},
 };
 use rmcp::{RoleServer, ServerHandler, model::*, service::RequestContext};
-use std::{borrow::Cow, sync::Arc};
+use std::{
+    borrow::Cow,
+    sync::{Arc, OnceLock},
+};
 use tokio::time::Instant;
 
 #[derive(Clone)]
@@ -12,6 +15,14 @@ pub(crate) struct Handler {
     pub config: Arc<Config>,
     pub server: Server,
     pub deadline: Instant,
+    pub rpc_outcome: Option<Arc<OnceLock<&'static str>>>,
+}
+impl Handler {
+    fn record_result(&self, outcome: &'static str) {
+        if let Some(result) = &self.rpc_outcome {
+            let _ = result.set(outcome);
+        }
+    }
 }
 impl ServerHandler for Handler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -19,6 +30,14 @@ impl ServerHandler for Handler {
     }
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+    async fn discover(&self, _: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+        let result = DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        );
+        self.record_result("complete");
+        Ok(result)
     }
     async fn list_tools(
         &self,
@@ -35,7 +54,10 @@ impl ServerHandler for Handler {
         )
         .await?
         {
-            ServerResult::ListToolsResult(result) => Ok(result),
+            ServerResult::ListToolsResult(result) => {
+                self.record_result("complete");
+                Ok(result)
+            }
             _ => unreachable!(),
         }
     }
@@ -59,7 +81,14 @@ impl ServerHandler for Handler {
         )
         .await?
         {
-            ServerResult::CallToolResult(result) => Ok(CallToolResponse::Complete(result)),
+            ServerResult::CallToolResult(result) => {
+                self.record_result(if result.is_error == Some(true) {
+                    "tool_error"
+                } else {
+                    "complete"
+                });
+                Ok(CallToolResponse::Complete(result))
+            }
             _ => unreachable!(),
         }
     }

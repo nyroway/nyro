@@ -943,6 +943,56 @@ fn explicit_stream_parts_allow_tool_then_text_without_changing_legacy_slots() {
     assert!(e.push(&ChatEvent::Done).is_err());
 }
 #[test]
+fn gemini_usage_needs_a_primary_counter_in_json_and_streams() {
+    for (metadata, expected) in [
+        (json!({}), None),
+        (json!({"cachedContentTokenCount":0}), None),
+        (json!({"thoughtsTokenCount":2}), None),
+        (
+            json!({"cachedContentTokenCount":3,"thoughtsTokenCount":1}),
+            None,
+        ),
+        (
+            json!({"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}),
+            Some(0),
+        ),
+        (
+            json!({"promptTokenCount":3,"candidatesTokenCount":2,"thoughtsTokenCount":1}),
+            Some(6),
+        ),
+        (
+            json!({"promptTokenCount":3,"totalTokenCount":3,"cachedContentTokenCount":2}),
+            Some(3),
+        ),
+    ] {
+        let payload = json!({"candidates":[{"finishReason":"STOP"}],"usageMetadata":metadata});
+        let response = decode_chat_response(payload.clone()).unwrap();
+        assert_eq!(response.usage.map(|u| u.total_tokens), expected);
+        let events = StreamDecoder::new().push(&event(payload)).unwrap();
+        let ChatEvent::Chunk(chunk) = &events[0] else {
+            panic!("expected chunk")
+        };
+        assert_eq!(chunk.usage.as_ref().map(|u| u.total_tokens), expected);
+        let mut stream = StreamDecoder::new();
+        stream
+            .push(&event(json!({"candidates":[{"finishReason":"STOP"}]})))
+            .unwrap();
+        let trailing = stream
+            .push(&event(json!({"usageMetadata":metadata})))
+            .unwrap();
+        if expected.is_none() {
+            assert!(trailing.is_empty());
+        } else {
+            let [ChatEvent::Chunk(chunk)] = &trailing[..] else {
+                panic!("expected usage chunk")
+            };
+            assert_eq!(chunk.usage.as_ref().map(|u| u.total_tokens), expected);
+        }
+        assert_eq!(stream.finish().unwrap(), vec![ChatEvent::Done]);
+    }
+}
+
+#[test]
 fn thought_usage_counts_are_inclusive_in_ir_and_checked() {
     let native = |usage| json!({"candidates":[{"finishReason":"STOP"}],"usageMetadata":usage});
     let r=decode_chat_response(native(json!({"promptTokenCount":10,"candidatesTokenCount":2,"thoughtsTokenCount":3,"totalTokenCount":15}))).unwrap();

@@ -1,7 +1,13 @@
 use nyro_config::gateway::{Mcp, Model, Provider};
-use nyro_control::personal::Store;
+use nyro_control::personal::{
+    Store,
+    activity::{LogEntry, LogKind, Settings},
+};
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 async fn connect(path: &Path) -> SqliteConnection {
     SqliteConnection::connect_with(&SqliteConnectOptions::new().filename(path))
@@ -20,12 +26,21 @@ async fn default_key_is_shown_once_and_one_owner_persists_only_its_verifier() {
     store.close().await.unwrap();
 
     let mut db = connect(&path).await;
-    let tables: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
-            .fetch_all(&mut db)
-            .await
-            .unwrap();
-    assert_eq!(tables, ["keys", "mcps", "models", "providers"]);
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
+    )
+    .fetch_all(&mut db)
+    .await
+    .unwrap();
+    assert_eq!(
+        tables,
+        ["keys", "logs", "mcps", "models", "providers", "settings"]
+    );
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(version, 2);
     let (id, bytes): (String, Vec<u8>) = sqlx::query_as("SELECT id, verifier FROM keys")
         .fetch_one(&mut db)
         .await
@@ -45,6 +60,23 @@ async fn default_key_is_shown_once_and_one_owner_persists_only_its_verifier() {
             .await
             .is_err()
     );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn one_owner_holds_an_existing_wal_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let (store, _) = Store::open(&path, || "first-key".into()).await.unwrap();
+    store.close().await.unwrap();
+    let mut db = connect(&path).await;
+    sqlx::query("PRAGMA journal_mode = WAL")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    let (store, _) = Store::open(&path, || panic!("durable key")).await.unwrap();
+    assert!(Store::open(&path, || panic!("second owner")).await.is_err());
     store.close().await.unwrap();
 }
 
@@ -293,6 +325,12 @@ async fn altered_branded_schema_preserves_data_and_refuses_bootstrap() {
         "ALTER TABLE providers ADD COLUMN notes TEXT;
          INSERT INTO providers VALUES ('deepseek', 'secret', 'must survive');",
         "DROP TABLE keys; CREATE TABLE keys (id TEXT, verifier BLOB) STRICT;",
+        "PRAGMA user_version = 1; DROP TABLE logs; DROP TABLE settings;",
+        "ALTER TABLE logs ADD COLUMN payload TEXT;",
+        "DELETE FROM settings;",
+        "PRAGMA ignore_check_constraints = ON; UPDATE settings SET log_retention_days = 0;",
+        "PRAGMA ignore_check_constraints = ON; UPDATE settings SET log_retention_days = 4294967296;",
+        "PRAGMA ignore_check_constraints = ON; INSERT INTO settings (id) VALUES (2);",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway.db");
@@ -309,4 +347,229 @@ async fn altered_branded_schema_preserves_data_and_refuses_bootstrap() {
         );
         assert_eq!(std::fs::read(path).unwrap(), before);
     }
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+fn llm(timestamp_ms: i64) -> LogEntry {
+    LogEntry {
+        kind: LogKind::Llm,
+        timestamp_ms,
+        duration_ms: 32,
+        status: 200,
+        outcome: "complete".into(),
+        model: Some("deepseek/chat".into()),
+        protocol: Some("openai_chat".into()),
+        usage_state: Some("missing".into()),
+        input_tokens: None,
+        output_tokens: None,
+        total_tokens: None,
+        service: None,
+        method: None,
+        tool: None,
+    }
+}
+
+#[tokio::test]
+async fn activity_pages_filter_by_kind_and_keep_resource_saves_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let (mut store, _) = Store::open(&path, || "initial".into()).await.unwrap();
+    let now = now_ms();
+    let unknown = LogEntry {
+        status: 0,
+        outcome: "cancelled".into(),
+        ..llm(now)
+    };
+    let mcp = LogEntry {
+        kind: LogKind::Mcp,
+        timestamp_ms: now,
+        duration_ms: 18,
+        status: 200,
+        outcome: "tool_error".into(),
+        model: None,
+        protocol: None,
+        usage_state: None,
+        service: Some("tools".into()),
+        method: Some("tools/call".into()),
+        tool: Some("search".into()),
+        input_tokens: None,
+        output_tokens: None,
+        total_tokens: None,
+    };
+    let known = LogEntry {
+        usage_state: Some("complete".into()),
+        input_tokens: Some(2),
+        output_tokens: Some(1),
+        total_tokens: Some(3),
+        ..llm(now)
+    };
+    for entry in [&unknown, &mcp, &known] {
+        store.append_log(entry).await.unwrap();
+    }
+    let first = store.logs(None, None, 2).await.unwrap();
+    assert_eq!(first[0].entry, known);
+    assert_eq!(first[1].entry, mcp);
+    assert!(first[0].id > first[1].id);
+    let cursor = first[1].id;
+    store.append_log(&known).await.unwrap();
+    let last = store.logs(None, Some(cursor), 2).await.unwrap();
+    assert_eq!(last.len(), 1);
+    assert_eq!(last[0].entry, unknown);
+    let serialized = serde_json::to_value(&last[0]).unwrap();
+    assert_eq!(serialized["kind"], "llm");
+    assert_eq!(serialized["id"], last[0].id);
+    assert_eq!(
+        serialized.get("total_tokens"),
+        Some(&serde_json::Value::Null)
+    );
+    assert_eq!(
+        store
+            .logs(Some(LogKind::Llm), Some(first[0].id), 1)
+            .await
+            .unwrap(),
+        last
+    );
+    for limit in [0, 201] {
+        assert!(store.logs(None, None, limit).await.is_err());
+    }
+
+    let settings = Settings {
+        log_retention_days: 10,
+    };
+    store.set_settings(settings).await.unwrap();
+    let mut config = store.load().await.unwrap();
+    config
+        .keys
+        .insert("extra".into(), nyro_authn::key_digest("another-key"));
+    store.save(&config).await.unwrap();
+    store.close().await.unwrap();
+    let (mut store, _) = Store::open(&path, || panic!("key is durable"))
+        .await
+        .unwrap();
+    assert_eq!(store.settings().await.unwrap(), settings);
+    assert_eq!(
+        store.logs(Some(LogKind::Mcp), None, 200).await.unwrap(),
+        [first[1].clone()]
+    );
+    assert_eq!(store.logs(None, None, 200).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn retention_controls_reads_and_physically_prunes_on_update_maintenance_and_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let (mut store, _) = Store::open(&path, || "key".into()).await.unwrap();
+    let now = now_ms();
+    assert_eq!(store.settings().await.unwrap().log_retention_days, 7);
+    for age in [0, 2, 8] {
+        store.append_log(&llm(now - age * DAY_MS)).await.unwrap();
+    }
+    assert_eq!(store.logs(None, None, 20).await.unwrap().len(), 2);
+    assert_eq!(store.log_summary(None).await.unwrap().requests, 2);
+    assert!(
+        store
+            .set_settings(Settings {
+                log_retention_days: 0
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(store.settings().await.unwrap().log_retention_days, 7);
+    store
+        .set_settings(Settings {
+            log_retention_days: 10,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        store.logs(None, None, 20).await.unwrap().len(),
+        2,
+        "extending retention must keep expired rows out of history"
+    );
+    let short = Settings {
+        log_retention_days: 1,
+    };
+    assert_eq!(store.set_settings(short).await.unwrap(), short);
+    store
+        .set_settings(Settings {
+            log_retention_days: u32::MAX,
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.logs(None, None, 20).await.unwrap().len(), 1);
+    store.set_settings(short).await.unwrap();
+    store.append_log(&llm(now - 2 * DAY_MS)).await.unwrap();
+    store.prune_logs().await.unwrap();
+    store
+        .set_settings(Settings {
+            log_retention_days: 7,
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.logs(None, None, 20).await.unwrap().len(), 1);
+    let recent_id = store.logs(None, None, 1).await.unwrap()[0].id;
+    store.close().await.unwrap();
+    let mut db = connect(&path).await;
+    sqlx::query("UPDATE logs SET timestamp_ms = 0")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    let (mut store, _) = Store::open(&path, || panic!("key is durable"))
+        .await
+        .unwrap();
+    store.append_log(&llm(now)).await.unwrap();
+    assert!(store.logs(None, None, 1).await.unwrap()[0].id > recent_id);
+    store.close().await.unwrap();
+    let mut db = connect(&path).await;
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM logs")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[tokio::test]
+async fn summaries_distinguish_unknown_zero_and_overflowing_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, _) = Store::open(&dir.path().join("gateway.db"), || "key".into())
+        .await
+        .unwrap();
+    let unknown = llm(now_ms());
+    for previous in [0, 1] {
+        let summary = store.log_summary(Some(LogKind::Llm)).await.unwrap();
+        assert_eq!(summary.requests, previous);
+        assert_eq!(summary.requests_with_usage, 0);
+        assert_eq!(summary.total_tokens, None);
+        store.append_log(&unknown).await.unwrap();
+    }
+    for (known, count, total) in [(0, 1, Some(0)), (i64::MAX, 2, Some(i64::MAX)), (1, 3, None)] {
+        store
+            .append_log(&LogEntry {
+                total_tokens: Some(known),
+                ..unknown.clone()
+            })
+            .await
+            .unwrap();
+        let summary = store.log_summary(None).await.unwrap();
+        assert_eq!(summary.requests, count + 2);
+        assert_eq!(summary.requests_with_usage, count);
+        assert_eq!(summary.total_tokens, total);
+    }
+    assert_eq!(
+        store
+            .log_summary(Some(LogKind::Mcp))
+            .await
+            .unwrap()
+            .requests,
+        0
+    );
 }

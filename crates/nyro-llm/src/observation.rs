@@ -8,6 +8,27 @@ use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+/// Receives the final request record when execution and downstream delivery finish.
+/// Attach this callback to the HTTP request extensions. It runs inline and should return promptly.
+pub type RequestObserver = Arc<dyn Fn(RequestLog) + Send + Sync>;
+
+/// Metadata for one logical request, including all of its upstream attempts.
+#[derive(Debug)]
+pub struct RequestLog {
+    /// Public alias resolved from the gateway configuration.
+    pub model: Option<String>,
+    pub protocol: &'static str,
+    pub outcome: &'static str,
+    /// HTTP response status, or zero when the request ended before headers were produced.
+    pub status: u16,
+    pub duration_ms: u64,
+    /// Partial usage contains only the valid measurements received before completion.
+    pub usage_state: &'static str,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+}
+
 pub(crate) fn protocol(format: ChatFormat, workload: Workload) -> &'static str {
     match (format, workload) {
         (ChatFormat::OpenAiChat, Workload::Embedding) => "openai_embedding",
@@ -48,11 +69,45 @@ struct Totals {
     invalid: bool,
 }
 
+impl Totals {
+    fn reported(&self, attempts: u32) -> (&'static str, Option<Tokens>) {
+        if attempts == 0 {
+            return ("not_attempted", None);
+        }
+        if self.invalid {
+            return ("invalid", None);
+        }
+        if self.known == 0 {
+            return ("missing", None);
+        }
+        let (Ok(input), Ok(output), Ok(total)) = (
+            self.input.try_into(),
+            self.output.try_into(),
+            self.total.try_into(),
+        ) else {
+            return ("invalid", None);
+        };
+        let state = if self.complete == attempts {
+            "complete"
+        } else {
+            "partial"
+        };
+        (
+            state,
+            Some(Tokens {
+                input,
+                output,
+                total,
+            }),
+        )
+    }
+}
+
 pub(crate) struct RequestObservation {
     pub id: String,
     pub model: String,
     pub backend: String,
-    pub protocol: &'static str,
+    protocol: &'static str,
     pub workload: &'static str,
     pub streaming: bool,
     pub attempts: u32,
@@ -63,15 +118,22 @@ pub(crate) struct RequestObservation {
     cancellation: CancellationToken,
     deadline: Instant,
     totals: Arc<Mutex<Totals>>,
+    observer: Option<RequestObserver>,
 }
 
 impl RequestObservation {
-    pub fn new(started: Instant, deadline: Instant, cancellation: CancellationToken) -> Self {
+    pub fn new(
+        started: Instant,
+        deadline: Instant,
+        cancellation: CancellationToken,
+        protocol: &'static str,
+        observer: Option<RequestObserver>,
+    ) -> Self {
         Self {
             id: format!("{:032x}", rand::random::<u128>()),
             model: String::new(),
             backend: String::new(),
-            protocol: "unknown",
+            protocol,
             workload: "unknown",
             streaming: false,
             attempts: 0,
@@ -82,6 +144,7 @@ impl RequestObservation {
             cancellation,
             deadline,
             totals: Arc::default(),
+            observer,
         }
     }
 
@@ -131,25 +194,30 @@ impl Drop for RequestObservation {
             None => interrupted(&self.cancellation, self.deadline),
         };
         let totals = self.totals.lock().unwrap();
-        let usage_state = if self.attempts == 0 {
-            "not_attempted"
-        } else if totals.invalid {
-            "invalid"
-        } else if totals.complete == self.attempts {
-            "complete"
-        } else if totals.known > 0 {
-            "partial"
-        } else {
-            "missing"
-        };
+        let (usage_state, tokens) = totals.reported(self.attempts);
+        let duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         tracing::info!(target: "nyro::request",
             request_id = %self.id, model = %self.model, backend = %self.backend,
             protocol = self.protocol, workload = self.workload, streaming = self.streaming,
             attempts = self.attempts, status = self.status, outcome, delivery_outcome = delivery,
-            error_code = self.error_code, duration_ms = self.started.elapsed().as_millis() as u64,
+            error_code = self.error_code, duration_ms,
             input_tokens = totals.input, output_tokens = totals.output, total_tokens = totals.total,
             usage_state,
             token_window_charged_tokens = totals.token_window, "LLM request finished");
+        drop(totals);
+        if let Some(observer) = &self.observer {
+            observer(RequestLog {
+                model: (!self.model.is_empty()).then(|| std::mem::take(&mut self.model)),
+                protocol: self.protocol,
+                outcome,
+                status: self.status,
+                duration_ms,
+                usage_state,
+                input_tokens: tokens.map(|tokens| tokens.input),
+                output_tokens: tokens.map(|tokens| tokens.output),
+                total_tokens: tokens.map(|tokens| tokens.total),
+            });
+        }
     }
 }
 

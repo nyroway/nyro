@@ -1,4 +1,5 @@
 //! SQLite persistence for the personal gateway.
+pub mod activity;
 pub mod resources;
 
 use crate::Error;
@@ -12,8 +13,8 @@ use sqlx::{
 use std::{fs, io, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4f4c5958; // OLYX
-const VERSION: i64 = 1;
-const TABLES: [&str; 4] = [
+const VERSION: i64 = 2;
+const SCHEMA: [&str; 8] = [
     "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT",
     "CREATE TABLE models (id TEXT PRIMARY KEY, api_base TEXT, api_key TEXT) STRICT",
     "CREATE TABLE mcps (
@@ -22,6 +23,21 @@ const TABLES: [&str; 4] = [
     "CREATE TABLE keys (
     id TEXT PRIMARY KEY, verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)
 ) STRICT",
+    "CREATE TABLE logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('llm', 'mcp')),
+    timestamp_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL CHECK (duration_ms >= 0),
+    status INTEGER NOT NULL CHECK (status BETWEEN 0 AND 65535), outcome TEXT NOT NULL,
+    model TEXT, protocol TEXT, usage_state TEXT,
+    input_tokens INTEGER CHECK (input_tokens >= 0), output_tokens INTEGER CHECK (output_tokens >= 0),
+    total_tokens INTEGER CHECK (total_tokens >= 0), service TEXT, method TEXT, tool TEXT
+) STRICT",
+    "CREATE TABLE settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
+) STRICT",
+    "CREATE INDEX logs_timestamp ON logs(timestamp_ms)",
+    "CREATE INDEX logs_kind_id ON logs(kind, id)",
 ];
 
 enum Schema {
@@ -31,7 +47,7 @@ enum Schema {
 
 pub struct Store {
     db: SqliteConnection,
-    // A canceled commit can already be durable. Only close/reopen may reconcile it.
+    // A canceled resource commit can already be durable. Only close/reopen may reconcile it.
     write_pending: bool,
 }
 
@@ -74,9 +90,13 @@ impl Store {
             }
         }
         prepare_sidecars(path)?;
-        let options = options
-            .locking_mode(SqliteLockingMode::Exclusive)
-            .synchronous(SqliteSynchronous::Full);
+        // An existing WAL database needs exclusive mode before its first read.
+        let options = if empty {
+            options
+        } else {
+            options.locking_mode(SqliteLockingMode::Exclusive)
+        };
+        let options = options.synchronous(SqliteSynchronous::Full);
         #[cfg(windows)]
         let options = options.journal_mode(sqlx::sqlite::SqliteJournalMode::Truncate);
         let mut db = SqliteConnection::connect_with(&options)
@@ -97,17 +117,20 @@ impl Store {
         }
     }
 
-    pub async fn load(&mut self) -> Result<StoredConfig, Error> {
+    fn ensure_ready(&self) -> Result<(), Error> {
         if self.write_pending {
             return Err(Error::OutcomeUnknown);
         }
+        Ok(())
+    }
+
+    pub async fn load(&mut self) -> Result<StoredConfig, Error> {
+        self.ensure_ready()?;
         read(&mut self.db).await
     }
 
     pub async fn save(&mut self, state: &StoredConfig) -> Result<(), Error> {
-        if self.write_pending {
-            return Err(Error::OutcomeUnknown);
-        }
+        self.ensure_ready()?;
         state.compile().map_err(|_| Error::Invalid)?;
         self.write_pending = true;
         let result = replace(&mut self.db, state).await;
@@ -192,11 +215,14 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
     let query = sqlx::query_as(
         "SELECT application_id, user_version, objects, matched
          FROM pragma_application_id(), pragma_user_version(), (
-            SELECT count(*) AS objects, count(*) FILTER (WHERE type = 'table' AND sql IN (?, ?, ?, ?)) AS matched
+            SELECT count(*) AS objects, count(*) FILTER (
+                WHERE (type = 'table' AND sql IN (?, ?, ?, ?, ?, ?))
+                   OR (type = 'index' AND sql IN (?, ?))
+            ) AS matched
             FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
          )",
     );
-    let identity: (i64, i64, i64, i64) = TABLES
+    let identity: (i64, i64, i64, i64) = SCHEMA
         .iter()
         .fold(query, |query, ddl| query.bind(*ddl))
         .fetch_one(db)
@@ -204,7 +230,11 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
         .map_err(|_| Error::Schema)?;
     match identity {
         (0, 0, 0, 0) => Ok(Schema::Empty),
-        (APPLICATION_ID, VERSION, 4, 4) => Ok(Schema::Current),
+        (APPLICATION_ID, VERSION, objects, matched)
+            if objects == SCHEMA.len() as i64 && matched == objects =>
+        {
+            Ok(Schema::Current)
+        }
         _ => Err(Error::Schema),
     }
 }
@@ -218,14 +248,22 @@ async fn initialize(
         .begin_with("BEGIN EXCLUSIVE")
         .await
         .map_err(|_| Error::Storage)?;
+    if empty_file {
+        // Retain the new file's lock only after winning it, so competing starters release shared locks.
+        sqlx::query("PRAGMA locking_mode = EXCLUSIVE")
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
     match inspect_schema(&mut tx).await? {
         Schema::Empty if empty_file => {
             let application_id = format!("PRAGMA application_id = {APPLICATION_ID}");
             let version = format!("PRAGMA user_version = {VERSION}");
-            for sql in TABLES
-                .into_iter()
-                .chain([application_id.as_str(), version.as_str()])
-            {
+            for sql in SCHEMA.into_iter().chain([
+                application_id.as_str(),
+                version.as_str(),
+                "INSERT INTO settings (id) VALUES (1)",
+            ]) {
                 sqlx::query(sql)
                     .execute(&mut *tx)
                     .await
@@ -235,6 +273,7 @@ async fn initialize(
         Schema::Current => {}
         Schema::Empty => return Err(Error::Schema),
     }
+    activity::prune(&mut tx).await?;
     let mut state = read(&mut tx).await?;
     let key = if state.keys.is_empty() {
         let key = generate_key();
@@ -393,6 +432,60 @@ async fn write_rows(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::sqlite::SqliteOperation;
+
+    async fn pause_on(
+        store: &mut Store,
+        operation: SqliteOperation,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let mut entered = Some(entered);
+        let (resume, paused) = std::sync::mpsc::channel();
+        store
+            .db
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_update_hook(move |update| {
+                if update.operation == operation
+                    && let Some(entered) = entered.take()
+                {
+                    let _ = entered.send(());
+                    let _ = paused.recv_timeout(Duration::from_secs(5));
+                }
+            });
+        (waiting, resume)
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_retention_prune_rolls_back_settings_and_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = Store::open(&dir.path().join("gateway.db"), || "key".into())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO logs (kind, timestamp_ms, duration_ms, status, outcome)
+             VALUES ('llm', unixepoch('now', '-2 days') * 1000, 12, 200, 'success')",
+        )
+        .execute(&mut store.db)
+        .await
+        .unwrap();
+        let (waiting, resume) = pause_on(&mut store, SqliteOperation::Delete).await;
+        let mut change = Box::pin(store.set_settings(activity::Settings {
+            log_retention_days: 1,
+        }));
+        tokio::select! {
+            result = &mut change => panic!("finished before cancellation: {result:?}"),
+            result = waiting => result.unwrap(),
+        }
+        drop(change);
+        resume.send(()).unwrap();
+        assert_eq!(store.settings().await.unwrap().log_retention_days, 7);
+        assert_eq!(store.logs(None, None, 10).await.unwrap().len(), 1);
+    }
 
     #[tokio::test]
     async fn rejected_sql_insert_rolls_back_prior_deletes_and_the_store_can_retry() {
@@ -429,22 +522,7 @@ mod tests {
         next.keys
             .insert("later".into(), nyro_authn::key_digest("not-committed"));
 
-        let (entered, waiting) = tokio::sync::oneshot::channel();
-        let mut entered = Some(entered);
-        let (resume, paused) = std::sync::mpsc::channel();
-        store
-            .db
-            .lock_handle()
-            .await
-            .unwrap()
-            .set_update_hook(move |update| {
-                if update.operation == sqlx::sqlite::SqliteOperation::Insert
-                    && let Some(entered) = entered.take()
-                {
-                    let _ = entered.send(());
-                    let _ = paused.recv_timeout(Duration::from_secs(5));
-                }
-            });
+        let (waiting, resume) = pause_on(&mut store, SqliteOperation::Insert).await;
         let mut save = Box::pin(store.save(&next));
         fn require_send(_: &impl Send) {}
         require_send(&save);

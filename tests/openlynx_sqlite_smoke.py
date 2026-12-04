@@ -9,7 +9,7 @@ import tempfile
 import threading
 from urllib.parse import quote
 
-from mcp_gateway_smoke import REVISION, UPSTREAM, Upstream, request_http, wait
+from mcp_gateway_smoke import RESULT, REVISION, UPSTREAM, Upstream, request_http, wait
 from rust_resource_smoke import port, process
 
 MODEL = "openlynx/team/assistant"
@@ -32,6 +32,8 @@ class LocalUpstream(Upstream):
         result = {"id": "chat", "object": "chat.completion", "created": 1, "model": value["model"],
                   "choices": [{"index": 0, "message": {"role": "assistant", "content": self.path},
                                "finish_reason": "stop"}]}
+        if value["messages"][0]["content"] == "private-usage-fixture":
+            result["usage"] = {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
         data = json.dumps(result).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -102,6 +104,13 @@ def exercise(root, upstream):
 
     with gateway("default"):
         assert db.is_file() and not (db.parent / "client.key").exists()
+        assert admin("GET", "logs") == []
+        assert admin("GET", "settings") == {"log_retention_days": 7}
+        assert admin("PUT", "settings", {"log_retention_days": 14}) == {"log_retention_days": 14}
+        for invalid in ({"log_retention_days": 0}, {"console_password_hash": "private"}):
+            admin("PUT", "settings", invalid, expect=400)
+        for query in ("kind=other", "before=0", "limit=0", "limit=201"):
+            admin("GET", "logs?" + query, expect=400)
         for headers in ({"Origin": "https://foreign.invalid"}, {"Host": "foreign.invalid"},
                         {"Origin": "http://127.0.0.1:1"}):
             admin("GET", "keys", headers=headers, expect=CLIENT_ERROR)
@@ -123,6 +132,10 @@ def exercise(root, upstream):
         for kind, resource in [("providers", provider), ("models", model), ("mcps", service)]:
             view = admin("POST", kind, resource, expect=201)
             assert view["id"] == resource["id"] and query_secret not in json.dumps(view)
+        for path, kind in [("/mcp/files", "mcp"), ("/v1/chat/completions", "llm")]:
+            request(listen, "HEAD", path, key=client, expect=405)
+            rejected = admin("GET", "logs?kind=" + kind)[0]
+            assert (rejected["status"], rejected["outcome"]) == (405, "error"), (path, rejected["outcome"])
         for kind, path, expected_ids in [("providers", "providers/openai", {"openai"}),
                                          ("models", model_path, {MODEL}), ("mcps", "mcps/files", {"files"}),
                                          ("keys", "keys/desktop", {"default", "desktop"})]:
@@ -149,8 +162,8 @@ def exercise(root, upstream):
         mcp(listen, None, expect=401)
         assert [tool["name"] for tool in mcp(listen, client)["result"]["tools"]] == ["read"]
         mcp(listen, client, "tools/call", "stream", expect=403)
-        admin("PUT", "mcps/files", {"id": "files", "url": service["url"], "allowed_tools": ["read", "stream"]})
-        assert [tool["name"] for tool in mcp(listen, client)["result"]["tools"]] == ["read", "stream"]
+        admin("PUT", "mcps/files", {"id": "files", "url": service["url"], "allowed_tools": ["read", "stream", "broken"]})
+        assert [tool["name"] for tool in mcp(listen, client)["result"]["tools"]] == ["read", "stream", "broken"]
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             held = pool.submit(chat, client, "hold")
@@ -168,12 +181,32 @@ def exercise(root, upstream):
         assert all(secret not in json.dumps(error) for secret in (query_secret, VENDOR_KEY))
         assert admin("GET", "models/" + MODEL)["api_base"] == url + new_target
         assert chat(client) == new_target
+        baseline = admin("GET", "logs/summary")["requests"]
+        chat(client, "private-usage-fixture")
+        assert mcp(listen, client, "tools/call", "broken")["result"]["isError"] is True
+        mcp(listen, client, "tools/call", "read")
+        history = admin("GET", "logs")
+        assert len(history) == baseline + 3
+        assert len({row["id"] for row in history}) == len(history)
+        assert admin("GET", "logs?before=" + str(history[0]["id"]) + "&limit=1") == history[1:2]
+        assert admin("GET", "logs/summary?kind=llm")["total_tokens"] == 6
+        assert admin("GET", "logs/summary?kind=mcp")["total_tokens"] is None
+        llm = admin("GET", "logs?kind=llm")[0]
+        assert (llm["model"], llm["protocol"], llm["outcome"], llm["input_tokens"], llm["output_tokens"]) == (PUBLIC_MODEL, "openai_chat", "complete", 4, 2)
+        assert any(r["usage_state"] == "missing" and r["total_tokens"] is None for r in history if r["kind"] == "llm")
+        tool = admin("GET", "logs?kind=mcp")[0]
+        assert (tool["service"], tool["method"], tool["tool"], tool["outcome"]) == ("files", "tools/call", "read", "complete")
+        assert any(r["tool"] == "broken" and r["status"] == 200 and r["outcome"] == "tool_error" for r in history if r["kind"] == "mcp")
+        for secret in (client, default_key, VENDOR_KEY, UPSTREAM, query_secret, "private-usage-fixture", RESULT):
+            assert secret not in json.dumps(history)
+        admin("GET", "logs", headers={"Origin": "https://foreign.invalid"}, expect=403)
+        admin("PUT", "settings", {"log_retention_days": 1}, headers={"Origin": "https://foreign.invalid"}, expect=403)
 
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        assert {"providers", "models", "mcps", "keys"} <= tables
+        assert tables - {"sqlite_sequence"} == {"providers", "models", "mcps", "keys", "logs", "settings"}
         assert connection.execute("PRAGMA application_id").fetchone()[0] == 0x4F4C5958
-        assert connection.execute("PRAGMA user_version").fetchone()[0] >= 1
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
     for path in db.parent.glob(db.name + "*"):
         data = path.read_bytes()
         assert all(key.encode() not in data for key in (default_key, client)), "plaintext client key in SQLite"
@@ -181,11 +214,28 @@ def exercise(root, upstream):
     # A different home makes ignoring the explicit database path observable.
     other_home = root / "other-home"
     other_home.mkdir()
-    with gateway("database-restart", "--database", str(db), home=other_home):
+    with gateway("database-restart", "--database", str(db), "--concurrency", "1", home=other_home):
+        assert admin("GET", "settings") == {"log_retention_days": 14}
+        assert admin("GET", "logs") == history
         admin("POST", "bootstrap-key", expect=404)
+        upstream.started.clear()
+        upstream.release.clear()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            held = pool.submit(chat, client, "hold")
+            try:
+                assert upstream.started.wait(5)
+                chat(client, expect=429)
+                mcp(listen, client, expect=429)
+                assert admin("GET", "logs/summary")["requests"] == len(history) + 2
+                rejected = admin("GET", "logs?limit=2")
+                assert [(r["kind"], r["status"]) for r in rejected] == [("mcp", 429), ("llm", 429)]
+            finally:
+                upstream.release.set()
+            assert held.result() == new_target
+        assert admin("GET", "logs/summary")["requests"] == len(history) + 3
         assert chat(client) == new_target and chat(default_key) == new_target
         assert mcp(listen, client, "tools/call", "read")["result"]["structuredContent"] == [1, 2]
-        assert [tool["name"] for tool in mcp(listen, client)["result"]["tools"]] == ["read", "stream"]
+        assert [tool["name"] for tool in mcp(listen, client)["result"]["tools"]] == ["read", "stream", "broken"]
         service_without_key = dict(service, api_key=None, url=url + "/no-token")
         assert admin("PUT", "mcps/files", service_without_key)["has_api_key"] is False
         assert mcp(listen, client, "tools/call", "read")["result"]["structuredContent"] == [1, 2]
@@ -210,6 +260,8 @@ def exercise(root, upstream):
                         ("quick", ["--model", "quick", "--api-base", url + new_target])]:
         with gateway(label, *args):
             admin("GET", "keys", expect=404)
+            admin("GET", "logs", expect=404)
+            admin("GET", "settings", expect=404)
             admin("POST", "bootstrap-key", expect=404)
             models(default_key, expect=401)
             file_key = (db.parent / "client.key").read_text().strip()

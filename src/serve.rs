@@ -184,13 +184,13 @@ async fn finish(
         result = async { match sync.as_mut() { Some(task) => task.await.map_err(anyhow::Error::from)?.map_err(anyhow::Error::from), None => std::future::pending().await } } => result,
     };
     stop.cancel();
-    let closed = match control {
-        Some(Management::Personal(console)) => console.close().await,
+    let personal = match control {
+        Some(Management::Personal(console)) => Some(console),
         Some(Management::Resources(control)) => {
             control.shutdown().await;
-            Ok(())
+            None
         }
-        None => Ok(()),
+        None => None,
     };
     // Cancellation wakes long polls; an application transition is owned by the kernel.
     if let Some(task) = sync.as_mut()
@@ -210,9 +210,14 @@ async fn finish(
         Ok::<_, anyhow::Error>(())
     })
     .await;
-    tasks.abort_all();
+    tasks.shutdown().await;
     tracker.close();
     let tracked = tokio::time::timeout(Duration::from_secs(5), tracker.wait()).await;
+    // Response finalizers enqueue the last SQLite records as their bodies drain.
+    let closed = match personal {
+        Some(console) => console.close().await,
+        None => Ok(()),
+    };
     outcome?;
     closed?;
     cleanup?;
@@ -271,7 +276,7 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
         }
         Source::Database(path) => {
             let console = personal::Console::open(&path, application, host.clone()).await?;
-            router = router.nest("/console/api/v1", personal::router(console.clone()));
+            router = personal::mount(router, console.clone());
             management = Some(Management::Personal(console));
             tracing::info!(target: "nyro::serve", database = %path.display(), "Personal SQLite gateway initialized");
             None

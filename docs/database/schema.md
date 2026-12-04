@@ -4,11 +4,11 @@ The released legacy Server and desktop applications support **SQLite** (default)
 
 The experimental root binary uses `nyro-control` for two dedicated stores. A personal gateway opens SQLite by default. Supplying `--admin-token-file` with `--database` or `--postgres-url-file` selects the resource control database. The resource control plane has its own PostgreSQL DDL. [Gateway startup](../standalone/rust-serve.md) · [Resource control PostgreSQL schema](../../deploy/schema/control-postgres.sql)
 
-## Personal SQLite gateway, schema version 1
+## Personal SQLite gateway, schema version 2
 
-`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates four SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 1`, and verifies the identity and schema when it reopens an existing database. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
+`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 2`, and verifies the identity, tables and indexes on reopen. For an older development database, select a fresh path with `--database`. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
 
-All four tables use the configured resource ID as a `TEXT PRIMARY KEY`.
+The four resource tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 
 | Table | Other columns | Stored values |
 |---|---|---|
@@ -18,6 +18,20 @@ All four tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 | `keys` | `verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)` | SHA-256 digest of the client key |
 
 The first transaction creates the schema and the default key verifier. The creating process holds the plaintext until its one-time local API response or shutdown. Upstream credentials are stored in plaintext for outbound calls, so the database and its backups contain those credentials. New requests use the saved configuration and in-flight requests retain their original generation. [Local resource API](../standalone/rust-serve.md#managing-resources)
+
+`logs` stores one row per finished gateway request. Resource edits preserve log history, including the names used at the time of the request.
+
+| Column | Type and meaning |
+|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT`, also the pagination cursor |
+| `kind` | `TEXT NOT NULL`, `llm` or `mcp` |
+| `timestamp_ms`, `duration_ms` | `INTEGER NOT NULL`, Unix completion time and elapsed milliseconds |
+| `status`, `outcome` | `INTEGER NOT NULL` HTTP status (0 before headers) and `TEXT NOT NULL` final result |
+| `model`, `protocol`, `usage_state` | Nullable `TEXT`, public LLM model, client protocol and token observation state |
+| `input_tokens`, `output_tokens`, `total_tokens` | Nullable `INTEGER`, known nonnegative token counts |
+| `service`, `method`, `tool` | Nullable `TEXT`, MCP service, RPC method and permitted tool name |
+
+`logs_timestamp` indexes expiry by `timestamp_ms`. `logs_kind_id` indexes `(kind, id)` for filtered pages. The summary aggregates retained rows directly. `settings` stores one row with `id INTEGER PRIMARY KEY CHECK (id = 1)` and `log_retention_days INTEGER NOT NULL DEFAULT 7`, a positive number of days. Saving the setting prunes expired logs in the same transaction. [Request history and settings](../standalone/rust-serve.md#request-history-and-settings)
 
 ## Resource control database: schema version 2
 

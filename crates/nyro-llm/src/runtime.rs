@@ -224,14 +224,23 @@ impl Runtime {
     /// Dropping the future/body cancels owned upstream work; no detached dispatcher is spawned.
     pub async fn handle(
         &self,
-        request: HttpRequest<Body>,
+        mut request: HttpRequest<Body>,
         cancellation: CancellationToken,
     ) -> HttpResponse<Body> {
-        let format = endpoint::kind(request.uri().path());
+        let headers_only = request.method() == Method::HEAD;
+        let route = endpoint::Route::identify(request.uri().path());
         let started = Instant::now();
         let deadline = started + self.options.request_timeout;
         let mut exchange = Exchange {
-            observation: RequestObservation::new(started, deadline, cancellation.clone()),
+            observation: RequestObservation::new(
+                started,
+                deadline,
+                cancellation.clone(),
+                route.protocol(),
+                request
+                    .extensions_mut()
+                    .remove::<observation::RequestObserver>(),
+            ),
             permit: None,
             started,
             deadline,
@@ -240,7 +249,7 @@ impl Runtime {
             biased;
             _ = cancellation.cancelled() => Err(Failure::cancelled()),
             _ = tokio::time::sleep_until(deadline) => Err(Failure::timeout()),
-            result = self.execute(request, &mut exchange, &cancellation, deadline) => result,
+            result = self.execute(request, route, &mut exchange, &cancellation, deadline) => result,
         };
         let (mut response, body_deadline) = match result {
             Ok(response) => (response, exchange.deadline),
@@ -248,7 +257,7 @@ impl Runtime {
             Err(failure) => {
                 exchange.observation.error_code = failure.code;
                 (
-                    failure.response(format),
+                    failure.response(route.kind()),
                     Instant::now() + Duration::from_secs(5),
                 )
             }
@@ -263,6 +272,12 @@ impl Runtime {
                 .expect("generated request ID"),
         );
         let (parts, response_body) = response.into_parts();
+        if headers_only {
+            // HEAD delivery completes at the response headers.
+            drop(response_body);
+            exchange.finish(Outcome::Complete);
+            return HttpResponse::from_parts(parts, Body::empty());
+        }
         HttpResponse::from_parts(
             parts,
             body::managed(response_body, cancellation, body_deadline, move |outcome| {
@@ -388,23 +403,22 @@ impl Runtime {
     async fn execute(
         &self,
         request: HttpRequest<Body>,
+        route: endpoint::Route,
         exchange: &mut Exchange,
         cancellation: &CancellationToken,
         deadline: Instant,
     ) -> Result<HttpResponse<Body>, Failure> {
-        if request.uri().path() == "/v1/models" {
-            exchange.observation.protocol = "openai_models";
+        if matches!(route, endpoint::Route::Models) {
             exchange.observation.workload = "none";
             return self.list_models(&request);
         }
-        let endpoint = endpoint::Endpoint::parse(request.uri(), request.method())?;
+        let endpoint = route.parse(request.uri(), request.method())?;
         let identity = if self.policies.require_client_key {
             self.authenticate(endpoint.kind, request.headers())?
         } else {
             None
         };
         let workload = endpoint.workload;
-        exchange.observation.protocol = observation::protocol(endpoint.format, workload);
         exchange.observation.workload = match workload {
             Workload::Chat => "chat",
             Workload::Embedding => "embedding",

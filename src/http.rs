@@ -36,11 +36,22 @@ pub(crate) fn router(host: Arc<Host<GatewayRuntime>>, tracker: TaskTracker) -> R
         .with_state(App { host, tracker })
 }
 
-async fn dispatch(State(app): State<App>, request: Request) -> Response {
+async fn dispatch(State(app): State<App>, mut request: Request) -> Response {
+    let recorder = request
+        .extensions_mut()
+        .remove::<crate::personal::Recorder>();
     let lease = match app.host.acquire() {
         Ok(lease) => lease,
-        Err(_) => return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"error":{"type":"unavailable","message":"Gateway is not ready"}}))).into_response(),
+        Err(_) => {
+            if let Some(recorder) = recorder {
+                recorder.unavailable(request.uri().path());
+            }
+            return (StatusCode::SERVICE_UNAVAILABLE, axum::Json(serde_json::json!({"error":{"type":"unavailable","message":"Gateway is not ready"}}))).into_response();
+        }
     };
+    if let Some(recorder) = recorder {
+        recorder.attach(&mut request);
+    }
     let deadline = Instant::now() + lease.value().request_timeout(request.uri().path());
     let response = lease.value().handle(request, lease.cancellation()).await;
     let deadline = if response.status().is_success() {
