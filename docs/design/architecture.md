@@ -12,10 +12,11 @@ src/
   bootstrap.rs             # 编译资源、构建候选并调用 Host
   gateway.rs               # 组装 LLM 与 MCP
   http.rs                  # 健康、就绪、路由和代际租约
+  personal.rs              # 个人 SQLite 管理 API、同源校验和本地代际切换
   control.rs               # 管理 HTTP、写入任务、快照分发
 crates/
   nyro-kernel/             # 候选、Host、Generation、Lease、退役
-  nyro-config/             # 个人 YAML 与资源快照的校验及运行配置编译
+  nyro-config/             # 个人 SQLite、YAML 和资源快照的校验及运行配置编译
   nyro-provider/           # 内置厂商目录、模型元数据和支持的端点
   nyro-authn/              # Credential → Identity；出站 key-auth
   nyro-authz/              # Identity / action / resource 授权
@@ -27,7 +28,7 @@ crates/
   nyro-protocol/           # 协议线格式和有界帧解析
   nyro-llm/                # LLM 配置、IR、codec、provider、执行
   nyro-mcp/                # MCP 工具代理、访问与生命周期
-  nyro-control/            # 持久资源 CRUD、UID、SQLite/Postgres
+  nyro-control/            # 个人 SQLite 存储，以及资源控制面的 SQLite/Postgres 存储、UID 和 CRUD
   nyro-sync/               # 完整快照、memory/HTTP、应用回执
   nyro-tools/              # 协议测试及 schema 导出
 ```
@@ -60,7 +61,7 @@ flowchart TD
     authz --> authn
 ```
 
-内核不依赖配置、HTTP、数据库、认证或 LLM/MCP。同步不依赖业务 runtime、内核或数据库；它接收泛型快照及应用回调。数据库只由控制面打开，远程数据面只通过同步获取期望资源。
+内核不依赖配置、HTTP、数据库、认证或 LLM/MCP。同步接收泛型快照及应用回调，独立于业务 runtime、内核和数据库。个人网关打开本机 SQLite。资源配置版部署由控制面持有数据库，远程数据面通过同步获取期望资源。
 
 ## 启动与运行资源
 
@@ -68,14 +69,15 @@ flowchart TD
 
 | 入口 | 行为 |
 |---|---|
+| `openlynx [serve]` 或 `openlynx [serve] --database PATH` | 个人 SQLite 网关，默认打开 `~/.openlynx/openlynx.db`，数据 API 和本地管理 API 共用端口 |
 | `openlynx [serve] --config …` | 个人网关，启动时读取模型、MCP 服务和客户端密钥，在同一端口提供服务 |
 | `openlynx [serve] --model …` | 个人网关，从内置厂商目录或自定义模型的完整 `--api-base` 构建单模型配置，从环境读取上游密钥 |
 | `openlynx proxy --config …` | 仅数据面；启动读一次文件 |
 | `openlynx proxy --server …` | 仅数据面；HTTP 长轮询接收完整快照 |
-| `openlynx serve --database …` 或 `--postgres-url-file …` | 仅控制面，SQLite/Postgres 保存资源 |
-| `openlynx serve --enable-proxy` | 控制面与数据面；通过 memory 共用应用循环 |
+| `openlynx serve --admin-token-file …` 并指定 `--database …` 或 `--postgres-url-file …` | 资源控制面，SQLite/Postgres 保存资源 |
+| 在上述资源控制面命令中添加 `--enable-proxy` | 启动内嵌数据面，通过 memory 同步配置 |
 
-个人网关的两种入口共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认在 `127.0.0.1:19530` 提供推理和模型列表。两种文件模式均在启动时读取配置。使用数据库的控制面可用空资源启动，管理 API 保存成功即分发。
+个人网关的三种模式共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认监听 `127.0.0.1:19530`。SQLite 可用空模型列表启动，通过 `/console/api/v1/` 在线配置资源。YAML 和单模型模式在启动时读取配置，控制台路径返回 404。
 
 `upstreams` 是连接和选择池，`models` 与 `mcps` 是公开业务资源，`consumers` 是调用身份。LLM 模型 ID 是请求中的逻辑模型名；MCP ID 决定 `/mcp/{id}`。显示 `name` 与公开 ID 分离。上游目标模型名属于 target。出站认证与 Consumer 凭证分离。
 
@@ -109,7 +111,9 @@ MCP 当前为锁定 SDK 的无状态工具子集，不增加目录聚合、会�
 
 ## 控制存储和同步
 
-四个业务表为 upstreams/models/mcps/consumers；共同字段 uid/id/name，嵌套字段 JSON，内部引用用 UID。SQLite 使用 TEXT JSON，Postgres 使用 JSONB。schema 元数据只记录结构版本，不是全局配置修订稿。数据库结构与生成方式见 [schema](../database/schema.md)。
+个人 SQLite 的 `providers`、`models`、`mcps`、`keys` 四张表按公开 ID 存储，库文件有独立的应用标识和模式版本。`nyro-control` 保存上游凭证和客户端密钥的校验值。根包串行处理本地管理 API 写入，先构建完整候选配置，再提交事务并激活本机代际。保存成功后，新请求使用新配置，在途请求持有旧代际的租约。
+
+以下同步流程用于资源控制面。其四个业务表为 upstreams/models/mcps/consumers，共同字段为 uid/id/name，嵌套字段使用 JSON，内部引用使用 UID。SQLite 使用 TEXT JSON，Postgres 使用 JSONB。schema 元数据记录结构版本。数据库结构与生成方式见 [schema](../database/schema.md)。
 
 写入在控制面串行执行：编辑完整候选 → 校验 → 数据库事务 → 更新内存期望快照 → 通知订阅。事务对小型、有大小上限的资源集合做完整替换，优先保证改名与引用的一致性。调用方断连后已接受的写入继续完成；提交结果不确定时失败关闭并要求重启核对。
 

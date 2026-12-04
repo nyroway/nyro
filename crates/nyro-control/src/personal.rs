@@ -1,0 +1,466 @@
+//! SQLite persistence for the personal gateway.
+pub mod resources;
+
+use crate::Error;
+use nyro_config::gateway::{
+    MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, client_key_digest,
+};
+use sqlx::{
+    Connection, SqliteConnection,
+    sqlite::{SqliteConnectOptions, SqliteLockingMode, SqliteSynchronous},
+};
+use std::{fs, io, path::Path, time::Duration};
+
+const APPLICATION_ID: i64 = 0x4f4c5958; // OLYX
+const VERSION: i64 = 1;
+const TABLES: [&str; 4] = [
+    "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT",
+    "CREATE TABLE models (id TEXT PRIMARY KEY, api_base TEXT, api_key TEXT) STRICT",
+    "CREATE TABLE mcps (
+    id TEXT PRIMARY KEY, url TEXT NOT NULL, api_key TEXT, allowed_tools TEXT NOT NULL
+) STRICT",
+    "CREATE TABLE keys (
+    id TEXT PRIMARY KEY, verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)
+) STRICT",
+];
+
+enum Schema {
+    Empty,
+    Current,
+}
+
+pub struct Store {
+    db: SqliteConnection,
+    // A canceled commit can already be durable. Only close/reopen may reconcile it.
+    write_pending: bool,
+}
+
+impl Store {
+    pub async fn open(
+        path: &Path,
+        generate_key: impl FnOnce() -> String,
+    ) -> Result<(Self, Option<String>), Error> {
+        let name = path.to_str().ok_or(Error::Storage)?;
+        #[cfg(windows)]
+        let network_or_device = matches!(path.components().next(),
+            Some(std::path::Component::Prefix(prefix)) if !matches!(prefix.kind(),
+                std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)));
+        #[cfg(not(windows))]
+        let network_or_device = name.starts_with("//") || name.starts_with(r"\\");
+        if name.is_empty()
+            || name == ":memory:"
+            || name.starts_with("file:")
+            || name.starts_with("sqlite:")
+            || name.contains("://")
+            || network_or_device
+        {
+            return Err(Error::Storage);
+        }
+        let empty = prepare_file(path)?;
+        let options = SqliteConnectOptions::new()
+            .filename(path)
+            .busy_timeout(Duration::from_millis(150))
+            .pragma("trusted_schema", "OFF");
+        if !empty {
+            // Inspect the main file without journal recovery or creating WAL sidecars on a foreign DB.
+            let mut probe =
+                SqliteConnection::connect_with(&options.clone().immutable(true).read_only(true))
+                    .await
+                    .map_err(|_| Error::Schema)?;
+            let schema = inspect_schema(&mut probe).await;
+            probe.close().await.map_err(|_| Error::Storage)?;
+            if !matches!(schema?, Schema::Current) {
+                return Err(Error::Schema);
+            }
+        }
+        prepare_sidecars(path)?;
+        let options = options
+            .locking_mode(SqliteLockingMode::Exclusive)
+            .synchronous(SqliteSynchronous::Full);
+        #[cfg(windows)]
+        let options = options.journal_mode(sqlx::sqlite::SqliteJournalMode::Truncate);
+        let mut db = SqliteConnection::connect_with(&options)
+            .await
+            .map_err(|_| Error::Storage)?;
+        match initialize(&mut db, empty, generate_key).await {
+            Ok(key) => Ok((
+                Self {
+                    db,
+                    write_pending: false,
+                },
+                key,
+            )),
+            Err(error) => {
+                db.close().await.map_err(|_| Error::Storage)?;
+                Err(error)
+            }
+        }
+    }
+
+    pub async fn load(&mut self) -> Result<StoredConfig, Error> {
+        if self.write_pending {
+            return Err(Error::OutcomeUnknown);
+        }
+        read(&mut self.db).await
+    }
+
+    pub async fn save(&mut self, state: &StoredConfig) -> Result<(), Error> {
+        if self.write_pending {
+            return Err(Error::OutcomeUnknown);
+        }
+        state.compile().map_err(|_| Error::Invalid)?;
+        self.write_pending = true;
+        let result = replace(&mut self.db, state).await;
+        self.write_pending = matches!(result, Err(Error::OutcomeUnknown));
+        result
+    }
+
+    pub async fn close(self) -> Result<(), Error> {
+        self.db.close().await.map_err(|_| Error::Storage)
+    }
+}
+
+fn prepare_file(path: &Path) -> Result<bool, Error> {
+    #[cfg(windows)]
+    let created = crate::private_file::create_private(path);
+    #[cfg(not(windows))]
+    let created = {
+        let mut options = fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)
+    };
+    match created {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(Error::Storage),
+    }
+    Ok(private_metadata(path).map_err(|_| Error::Storage)?.len() == 0)
+}
+
+fn prepare_sidecars(path: &Path) -> Result<(), Error> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        let sidecar = Path::new(&name);
+        #[cfg(windows)]
+        if suffix == "-journal" {
+            // Windows journals inherit directory ACLs. Truncate and reuse this private file.
+            prepare_file(sidecar)?;
+            continue;
+        }
+        match private_metadata(sidecar) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(Error::Storage),
+        }
+    }
+    Ok(())
+}
+
+fn private_metadata(path: &Path) -> io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        crate::private_file::check_private(&file)?;
+    }
+    Ok(metadata)
+}
+
+async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
+    // Full replacement must never discard an unknown column or rely on a missing constraint.
+    let query = sqlx::query_as(
+        "SELECT application_id, user_version, objects, matched
+         FROM pragma_application_id(), pragma_user_version(), (
+            SELECT count(*) AS objects, count(*) FILTER (WHERE type = 'table' AND sql IN (?, ?, ?, ?)) AS matched
+            FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
+         )",
+    );
+    let identity: (i64, i64, i64, i64) = TABLES
+        .iter()
+        .fold(query, |query, ddl| query.bind(*ddl))
+        .fetch_one(db)
+        .await
+        .map_err(|_| Error::Schema)?;
+    match identity {
+        (0, 0, 0, 0) => Ok(Schema::Empty),
+        (APPLICATION_ID, VERSION, 4, 4) => Ok(Schema::Current),
+        _ => Err(Error::Schema),
+    }
+}
+
+async fn initialize(
+    db: &mut SqliteConnection,
+    empty_file: bool,
+    generate_key: impl FnOnce() -> String,
+) -> Result<Option<String>, Error> {
+    let mut tx = db
+        .begin_with("BEGIN EXCLUSIVE")
+        .await
+        .map_err(|_| Error::Storage)?;
+    match inspect_schema(&mut tx).await? {
+        Schema::Empty if empty_file => {
+            let application_id = format!("PRAGMA application_id = {APPLICATION_ID}");
+            let version = format!("PRAGMA user_version = {VERSION}");
+            for sql in TABLES
+                .into_iter()
+                .chain([application_id.as_str(), version.as_str()])
+            {
+                sqlx::query(sql)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| Error::Storage)?;
+            }
+        }
+        Schema::Current => {}
+        Schema::Empty => return Err(Error::Schema),
+    }
+    let mut state = read(&mut tx).await?;
+    let key = if state.keys.is_empty() {
+        let key = generate_key();
+        let verifier = client_key_digest(&key).map_err(|_| Error::Invalid)?;
+        state.keys.insert("default".into(), verifier);
+        Some(key)
+    } else {
+        None
+    };
+    state.compile().map_err(|_| Error::Schema)?;
+    if key.is_some() {
+        sqlx::query("INSERT INTO keys (id, verifier) VALUES ('default', ?)")
+            .bind(state.keys["default"].as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    tx.commit().await.map_err(|_| Error::OutcomeUnknown)?;
+    Ok(key)
+}
+
+async fn read(db: &mut SqliteConnection) -> Result<StoredConfig, Error> {
+    // octet_length reads SQLite record headers without materializing oversized text/blob cells.
+    // Stop scanning once row envelopes alone exceed the budget, even if every field is empty.
+    const MIN_ROW_BYTES: i64 = 16;
+    let lower_bound: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(?1 + bytes), 0) FROM (
+            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(api_key), 0) AS bytes FROM providers
+            UNION ALL
+            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(api_base), 0) +
+                   coalesce(octet_length(api_key), 0) FROM models
+            UNION ALL
+            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(url), 0) +
+                   coalesce(octet_length(api_key), 0) + coalesce(octet_length(allowed_tools), 0) FROM mcps
+            UNION ALL
+            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(verifier), 0) FROM keys
+            LIMIT ?2
+        )",
+    )
+    .bind(MIN_ROW_BYTES)
+    .bind(MAX_CONFIG_BYTES as i64 / MIN_ROW_BYTES + 1)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(|_| Error::Schema)?;
+    if lower_bound > MAX_CONFIG_BYTES as i64 {
+        return Err(Error::Schema);
+    }
+    let mut state = StoredConfig::default();
+    for (id, api_key) in sqlx::query_as("SELECT id, api_key FROM providers ORDER BY rowid")
+        .fetch_all(&mut *db)
+        .await
+        .map_err(|_| Error::Schema)?
+    {
+        state.providers.push(Provider { id, api_key });
+    }
+    for (id, api_base, api_key) in
+        sqlx::query_as("SELECT id, api_base, api_key FROM models ORDER BY rowid")
+            .fetch_all(&mut *db)
+            .await
+            .map_err(|_| Error::Schema)?
+    {
+        state.models.push(Model {
+            id,
+            api_base,
+            api_key,
+        });
+    }
+    for (id, url, api_key, tools) in sqlx::query_as::<_, (String, String, Option<String>, String)>(
+        "SELECT id, url, api_key, allowed_tools FROM mcps ORDER BY rowid",
+    )
+    .fetch_all(&mut *db)
+    .await
+    .map_err(|_| Error::Schema)?
+    {
+        let allowed_tools = serde_json::from_str(&tools).map_err(|_| Error::Schema)?;
+        state.mcps.push(Mcp {
+            id,
+            url,
+            api_key,
+            allowed_tools,
+        });
+    }
+    for (id, verifier) in sqlx::query_as::<_, (String, Vec<u8>)>("SELECT id, verifier FROM keys")
+        .fetch_all(db)
+        .await
+        .map_err(|_| Error::Schema)?
+    {
+        state
+            .keys
+            .insert(id, verifier.try_into().map_err(|_| Error::Schema)?);
+    }
+    state.check_size().map_err(|_| Error::Schema)?;
+    Ok(state)
+}
+
+async fn replace(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(), Error> {
+    let mut tx = db.begin().await.map_err(|_| Error::Storage)?;
+    if let Err(error) = write_rows(&mut tx, state).await {
+        tx.rollback().await.map_err(|_| Error::OutcomeUnknown)?;
+        return Err(error);
+    }
+    tx.commit().await.map_err(|_| Error::OutcomeUnknown)
+}
+
+async fn write_rows(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(), Error> {
+    for sql in [
+        "DELETE FROM providers",
+        "DELETE FROM models",
+        "DELETE FROM mcps",
+        "DELETE FROM keys",
+    ] {
+        sqlx::query(sql)
+            .execute(&mut *db)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    for p in &state.providers {
+        sqlx::query("INSERT INTO providers (id, api_key) VALUES (?, ?)")
+            .bind(&p.id)
+            .bind(&p.api_key)
+            .execute(&mut *db)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    for m in &state.models {
+        sqlx::query("INSERT INTO models (id, api_base, api_key) VALUES (?, ?, ?)")
+            .bind(&m.id)
+            .bind(&m.api_base)
+            .bind(&m.api_key)
+            .execute(&mut *db)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    for m in &state.mcps {
+        let tools = serde_json::to_string(&m.allowed_tools).map_err(|_| Error::Invalid)?;
+        sqlx::query("INSERT INTO mcps (id, url, api_key, allowed_tools) VALUES (?, ?, ?, ?)")
+            .bind(&m.id)
+            .bind(&m.url)
+            .bind(&m.api_key)
+            .bind(tools)
+            .execute(&mut *db)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    for (id, verifier) in &state.keys {
+        sqlx::query("INSERT INTO keys (id, verifier) VALUES (?, ?)")
+            .bind(id)
+            .bind(verifier.as_slice())
+            .execute(&mut *db)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejected_sql_insert_rolls_back_prior_deletes_and_the_store_can_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, _) = Store::open(&dir.path().join("gateway.db"), || "original".into())
+            .await
+            .unwrap();
+        let original = store.load().await.unwrap();
+        let mut next = original.clone();
+        next.keys.clear();
+        next.keys
+            .insert("replacement".into(), nyro_authn::key_digest("new-secret"));
+        // A temporary trigger injects a real SQLite error after every table was cleared.
+        sqlx::query("CREATE TEMP TRIGGER reject BEFORE INSERT ON keys BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+            .execute(&mut store.db).await.unwrap();
+        assert!(matches!(store.save(&next).await, Err(Error::Storage)));
+        assert_eq!(store.load().await.unwrap().keys, original.keys);
+        sqlx::query("DROP TRIGGER reject")
+            .execute(&mut store.db)
+            .await
+            .unwrap();
+        store.save(&next).await.unwrap();
+        assert_eq!(store.load().await.unwrap().keys, next.keys);
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancel_during_insert_closes_cleanly_and_leaves_the_original_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.db");
+        let (mut store, _) = Store::open(&path, || "original".into()).await.unwrap();
+        let original = store.load().await.unwrap();
+        let mut next = original.clone();
+        next.keys
+            .insert("later".into(), nyro_authn::key_digest("not-committed"));
+
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let mut entered = Some(entered);
+        let (resume, paused) = std::sync::mpsc::channel();
+        store
+            .db
+            .lock_handle()
+            .await
+            .unwrap()
+            .set_update_hook(move |update| {
+                if update.operation == sqlx::sqlite::SqliteOperation::Insert
+                    && let Some(entered) = entered.take()
+                {
+                    let _ = entered.send(());
+                    let _ = paused.recv_timeout(Duration::from_secs(5));
+                }
+            });
+        let mut save = Box::pin(store.save(&next));
+        fn require_send(_: &impl Send) {}
+        require_send(&save);
+        tokio::select! {
+            result = &mut save => panic!("save finished before cancellation: {result:?}"),
+            result = waiting => result.unwrap(),
+        }
+        drop(save);
+        resume.send(()).unwrap();
+        assert!(matches!(store.load().await, Err(Error::OutcomeUnknown)));
+        store.close().await.unwrap();
+        let (mut store, issued) = Store::open(&path, || panic!("original key exists"))
+            .await
+            .unwrap();
+        assert!(issued.is_none());
+        assert_eq!(store.load().await.unwrap().keys, original.keys);
+        store.close().await.unwrap();
+    }
+}

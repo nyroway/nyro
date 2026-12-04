@@ -2,6 +2,57 @@
 
 [中文](rust-serve_CN.md)
 
+## Personal SQLite gateway
+
+Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gateway and local JSON management API share `127.0.0.1:19530`. Use `--database PATH` to choose a different SQLite file and `--listen HOST:PORT` to change the listener. A new database starts with an empty model list and a generated client key.
+
+From a second terminal, claim the default client key while the process that created the database is running.
+
+```sh
+curl -sS -X POST http://127.0.0.1:19530/console/api/v1/bootstrap-key
+```
+
+Save the `key` from the response `{"id":"default","key":"…"}` for your LLM and MCP clients. The endpoint returns the plaintext once, then responds with 404. If you rename the key before claiming it, the response carries its new ID. Rotating or deleting the key, or restarting the process, discards the unclaimed plaintext. To issue another key, send `{"id":"desktop"}` to `POST /console/api/v1/keys` and save the key from that response. Use a new ID for each key. SQLite stores a verifier for each client key.
+
+To add a model, save the following as `model.json` with your upstream endpoint and key.
+
+```json
+{
+  "id": "openlynx/my-chat",
+  "api_base": "https://llm.example.com/v1/chat/completions",
+  "api_key": "YOUR_UPSTREAM_KEY"
+}
+```
+
+```sh
+curl -sS http://127.0.0.1:19530/console/api/v1/models \
+  -H 'Content-Type: application/json' --data-binary @model.json
+```
+
+Clients can now use `my-chat` with the generated client key. The management API accepts local requests without a login. The connecting peer must be on loopback, the request must have a local host, and a browser's `Origin`, when present, must match the gateway origin. The browser console UI is planned for a later phase.
+
+A reverse proxy on loopback also appears local to the gateway. Forward only the gateway paths your clients need, such as `/v1/`, `/v1beta/`, or `/mcp/`, and keep `/console/` local.
+
+### Managing resources
+
+Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and `keys`.
+
+| Request relative to the API root | Result |
+|---|---|
+| `GET {kind}` | Array of resources |
+| `POST {kind}` | Create one resource from a JSON object, 201 |
+| `GET {kind}/{id}` | Read one resource, 200 |
+| `PUT {kind}/{id}` | Replace one resource with a JSON object, 200 |
+| `DELETE {kind}/{id}` | Delete one resource, 204 |
+
+URL-encode the configured ID when addressing an item. For example, `models/openlynx%2Fmy-chat` addresses the resource created above. A SQLite resource ID can occupy up to 2048 UTF-8 bytes. The complete IDs `.` and `..` are reserved.
+
+Requests use the same provider, model and MCP fields as personal YAML. SQLite takes `api_key` literally, including a value such as `env.MY_KEY`. Reads expose `has_api_key` for upstream credentials. On PUT, omitting `api_key` keeps its current value. Use an explicit `null` to clear an optional credential, such as an MCP bearer token. Client key reads return only `id`. Deleting the last client key returns 409.
+
+When a custom model endpoint contains a query string, management responses return the `api_base` up to the path and set `has_url_query: true`. To preserve the stored query, send that same `api_base` and flag back on PUT. To replace or remove the query, omit the flag and supply the full desired `api_base`. MCP endpoint URLs reject query strings.
+
+A successful save persists the resource and activates it for new requests. In-flight requests finish with the configuration they started with. A validation error leaves both the database and the active configuration intact. For an invalid model endpoint, the error identifies the problem and omits credentials and query values.
+
 ## Single-model quick start
 
 With `DEEPSEEK_API_KEY` set in your environment, start the gateway in the foreground. Clients use `deepseek-flash` as the model name.
@@ -18,7 +69,7 @@ openlynx --model my-chat --api-base https://llm.example.com/v1/messages
 
 Quick mode reads the environment variable declared by the provider, or `OPENLYNX_API_KEY` when the provider has no declared variable. The selected variable must be set and nonempty. Clients authenticate with the key in `~/.openlynx/client.key`, which the gateway creates on first use. As in YAML mode, it serves the model and health APIs at `127.0.0.1:19530`. Use `--listen` to change the address and Ctrl-C to stop.
 
-The `serve` subcommand is optional. Each process takes one startup source (`--model`, `--config`, or a database). Use `openlynx serve --help` for all startup options.
+The `serve` subcommand is optional. The personal `--model`, `--config`, and `--database` options are mutually exclusive. Both `--model` and `--config` serve only the gateway and return 404 for console paths. Use `openlynx serve --help` for all startup options.
 
 ## Built-in providers
 
@@ -83,7 +134,7 @@ Point your MCP client at `http://127.0.0.1:19530/mcp/docs` and send the gateway 
 | `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | Dedicated SQLite + memory sync | Control and data plane |
 | `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP full snapshots | Remote data plane |
 
-Database-backed `serve` opens a proxy listener when `--enable-proxy` / `NYRO_ENABLE_PROXY=true` is supplied. A new database starts with empty valid resources; no seed file or explicit publish step is needed. The old draft/snapshot database and old file structure are incompatible and refused. Use a new dedicated database. Released desktop/server stores are independent and are not migrated.
+Supplying `--admin-token-file` with `--database` or `--postgres-url-file` selects the resource control plane. It opens a proxy listener when `--enable-proxy` / `NYRO_ENABLE_PROXY=true` is supplied. A new database starts with empty valid resources and needs no seed file or explicit publish step. Use a dedicated database for this deployment. The control plane rejects personal SQLite databases, old draft/snapshot databases and the old resource file format. Released desktop and server applications use their own stores.
 
 ## Startup
 
@@ -136,6 +187,6 @@ Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new rev
 
 ## Local verification
 
-Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro --bin openlynx`. Run `python3 tests/openlynx_yaml_smoke.py` to exercise YAML and quick mode against a local upstream. Run `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
+Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro --bin openlynx`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
 
 PostgreSQL integration requires an empty disposable database, supplied through `NYRO_TEST_CONTROL_POSTGRES_URL`: run `cargo test -p nyro-control --test resources postgres_resources -- --ignored`. The test leaves its resources in that database. It is not run without an explicit database setting.

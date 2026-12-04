@@ -1,4 +1,7 @@
 //! Durable gateway resources; each save is an atomic desired-state change.
+pub mod personal;
+#[cfg(windows)]
+pub mod private_file;
 pub mod resource;
 pub use resource::{POSTGRES_SCHEMA, Store};
 pub const MAX_CONFIG_BYTES: usize = 1_048_576;
@@ -10,6 +13,8 @@ pub enum Error {
     OutcomeUnknown,
     #[error("invalid configuration")]
     Invalid,
+    #[error("{0}")]
+    InvalidResource(&'static str),
     #[error("entity not found")]
     NotFound,
     #[error("entity already exists")]

@@ -1,9 +1,9 @@
-//! Process composition. Only the control plane opens databases.
+//! Process composition for personal gateways and resource-based deployments.
 use crate::{
     bootstrap::Application,
     control::{self, Control},
     gateway::GatewayRuntime,
-    http, shutdown_signal,
+    http, personal, shutdown_signal,
 };
 use anyhow::Context;
 use clap::{ArgGroup, Args};
@@ -48,8 +48,8 @@ pub(crate) struct ProxyOptions {
 }
 #[derive(Args)]
 #[command(group(ArgGroup::new("source")
-    .required(true)
     .args(["config", "model", "database", "postgres_url_file"])))]
+#[command(group(ArgGroup::new("admin_database").args(["database", "postgres_url_file"])))]
 #[command(group(ArgGroup::new("personal")
     .args(["config", "model"])
     .conflicts_with_all(["admin_token_file", "admin_listen", "enable_proxy", "sync_listen", "sync_token_file"])))]
@@ -66,19 +66,31 @@ pub(crate) struct Options {
         conflicts_with_all = ["config", "database", "postgres_url_file"]
     )]
     api_base: Option<String>,
-    #[arg(long, env = "NYRO_DATABASE", requires = "admin_token_file")]
+    /// Personal SQLite path (defaults to ~/.openlynx/openlynx.db).
+    #[arg(long, env = "NYRO_DATABASE", value_name = "PATH")]
     database: Option<PathBuf>,
     #[arg(long, env = "NYRO_POSTGRES_URL_FILE", requires = "admin_token_file")]
     postgres_url_file: Option<PathBuf>,
-    #[arg(long, env = "NYRO_ADMIN_LISTEN", default_value = "127.0.0.1:19531")]
+    #[arg(
+        long,
+        env = "NYRO_ADMIN_LISTEN",
+        default_value = "127.0.0.1:19531",
+        requires = "admin_token_file"
+    )]
     admin_listen: SocketAddr,
-    #[arg(long, env = "NYRO_ADMIN_TOKEN_FILE")]
+    /// Select the resource-based control plane and read its admin credential.
+    #[arg(long, env = "NYRO_ADMIN_TOKEN_FILE", requires = "admin_database")]
     admin_token_file: Option<PathBuf>,
     /// Run an embedded gateway using the same snapshot/application contract as remote nodes.
-    #[arg(long, env = "NYRO_ENABLE_PROXY", default_value_t = false)]
+    #[arg(
+        long,
+        env = "NYRO_ENABLE_PROXY",
+        default_value_t = false,
+        requires = "admin_token_file"
+    )]
     enable_proxy: bool,
     /// Dedicated loopback listener. Expose remotely through an HTTPS reverse proxy.
-    #[arg(long, env = "NYRO_SYNC_LISTEN", requires = "sync_token_file")]
+    #[arg(long, env = "NYRO_SYNC_LISTEN", requires_all = ["sync_token_file", "admin_token_file"])]
     sync_listen: Option<SocketAddr>,
     #[arg(long, env = "NYRO_SYNC_TOKEN_FILE", requires = "sync_listen")]
     sync_token_file: Option<PathBuf>,
@@ -147,18 +159,23 @@ fn listener(
     stop: CancellationToken,
 ) {
     tasks.spawn(async move {
-        axum::serve(tcp, app)
+        axum::serve(tcp, app.into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(stop.cancelled_owned())
             .await
             .context("Listener failed")
     });
 }
+enum Management {
+    Resources(Arc<Control>),
+    Personal(Arc<personal::Console>),
+}
+
 async fn finish(
     mut tasks: tokio::task::JoinSet<anyhow::Result<()>>,
     mut sync: Option<tokio::task::JoinHandle<Result<(), nyro_sync::Error>>>,
     stop: CancellationToken,
     host: Option<Arc<Host<GatewayRuntime>>>,
-    control: Option<Arc<Control>>,
+    control: Option<Management>,
     tracker: TaskTracker,
 ) -> anyhow::Result<()> {
     let outcome = tokio::select! {
@@ -167,9 +184,14 @@ async fn finish(
         result = async { match sync.as_mut() { Some(task) => task.await.map_err(anyhow::Error::from)?.map_err(anyhow::Error::from), None => std::future::pending().await } } => result,
     };
     stop.cancel();
-    if let Some(control) = &control {
-        control.shutdown().await;
-    }
+    let closed = match control {
+        Some(Management::Personal(console)) => console.close().await,
+        Some(Management::Resources(control)) => {
+            control.shutdown().await;
+            Ok(())
+        }
+        None => Ok(()),
+    };
     // Cancellation wakes long polls; an application transition is owned by the kernel.
     if let Some(task) = sync.as_mut()
         && !task.is_finished()
@@ -192,6 +214,7 @@ async fn finish(
     tracker.close();
     let tracked = tokio::time::timeout(Duration::from_secs(5), tracker.wait()).await;
     outcome?;
+    closed?;
     cleanup?;
     drained.context("HTTP connections did not drain")??;
     tracked.context("Response cleanup did not finish")?;
@@ -212,6 +235,7 @@ pub(crate) async fn proxy(options: ProxyOptions) -> anyhow::Result<()> {
 
 enum Source {
     Personal(GatewayConfig),
+    Database(PathBuf),
     Resources(PathBuf),
     Remote {
         server: String,
@@ -228,6 +252,8 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
     let tcp = tokio::net::TcpListener::bind(data.listen)
         .await
         .context("Could not bind proxy listener")?;
+    let mut router = http::router(host.clone(), tracker.clone());
+    let mut management = None;
     let sync = match source {
         Source::Personal(config) => {
             let compiled = config.compile(crate::client_key::load_default)?;
@@ -241,6 +267,13 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
                 },
             )
             .await?;
+            None
+        }
+        Source::Database(path) => {
+            let console = personal::Console::open(&path, application, host.clone()).await?;
+            router = router.nest("/console/api/v1", personal::router(console.clone()));
+            management = Some(Management::Personal(console));
+            tracing::info!(target: "nyro::serve", database = %path.display(), "Personal SQLite gateway initialized");
             None
         }
         Source::Resources(path) => {
@@ -277,14 +310,9 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
         }
     };
     let mut tasks = tokio::task::JoinSet::new();
-    listener(
-        &mut tasks,
-        tcp,
-        http::router(host.clone(), tracker.clone()),
-        stop.clone(),
-    );
+    listener(&mut tasks, tcp, router, stop.clone());
     tracing::info!(target: "nyro::serve", listen = %data.listen, "Proxy listener started; /readyz reports active configuration");
-    finish(tasks, sync, stop, Some(host), None, tracker).await
+    finish(tasks, sync, stop, Some(host), management, tracker).await
 }
 pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
     let personal = if let Some(path) = options.config {
@@ -303,6 +331,13 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
     };
     if let Some(config) = personal {
         return run_gateway(options.data, Source::Personal(config)).await;
+    }
+    if options.admin_token_file.is_none() {
+        let path = match options.database {
+            Some(path) => path,
+            None => crate::client_key::default_database()?,
+        };
+        return run_gateway(options.data, Source::Database(path)).await;
     }
     anyhow::ensure!(
         options.admin_listen.ip().is_loopback(),
@@ -395,7 +430,15 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
         (None, None)
     };
     tracing::info!(target: "nyro::serve", admin_listen = %options.admin_listen, proxy = options.enable_proxy, "Control plane ready");
-    finish(tasks, sync, stop, host, Some(control), tracker).await
+    finish(
+        tasks,
+        sync,
+        stop,
+        host,
+        Some(Management::Resources(control)),
+        tracker,
+    )
+    .await
 }
 #[cfg(test)]
 mod tests {
@@ -469,7 +512,10 @@ mod tests {
                 parse(&["--api-base", endpoint]).err().unwrap().kind(),
                 MissingRequiredArgument
             );
-            assert_eq!(parse(&[]).err().unwrap().kind(), MissingRequiredArgument);
+            assert!(parse(&[]).is_ok());
+            assert!(parse(&["--database", "personal.db"]).is_ok());
+            assert!(parse(&["--admin-token-file", "token"]).is_err());
+            assert!(parse(&["--enable-proxy"]).is_err());
         }
     }
 
@@ -478,6 +524,7 @@ mod tests {
         for flag in ["--help", "-h"] {
             let error = crate::Cli::from_args(["openlynx", flag]).err().unwrap();
             assert_eq!(error.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert!(error.to_string().contains("openlynx [serve] [OPTIONS]"));
             assert!(error.to_string().contains("proxy"));
         }
         for flag in ["--version", "-V"] {
@@ -487,7 +534,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_is_control_only_by_default_and_proxy_requires_one_source() {
+    fn resource_control_mode_keeps_proxy_opt_in_and_proxy_requires_one_source() {
         let cli = crate::Cli::from_args([
             "openlynx",
             "serve",

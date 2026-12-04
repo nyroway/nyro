@@ -2,7 +2,22 @@
 
 The released legacy Server and desktop applications support **SQLite** (default), **PostgreSQL**, and **MySQL**, with the entity tables documented below. Their generated reference schemas remain [postgres.sql](../../deploy/schema/postgres.sql) and [mysql.sql](../../deploy/schema/mysql.sql).
 
-The experimental root [`openlynx serve`](../standalone/rust-serve.md) uses a **separate, dedicated SQLite or PostgreSQL database** owned by `nyro-control`. It neither imports nor modifies the legacy tables. The legacy PostgreSQL and MySQL reference files do not describe the experimental control database; its PostgreSQL DDL is generated separately as [control-postgres.sql](../../deploy/schema/control-postgres.sql).
+The experimental root binary uses `nyro-control` for two dedicated stores. A personal gateway opens SQLite by default. Supplying `--admin-token-file` with `--database` or `--postgres-url-file` selects the resource control database. The resource control plane has its own PostgreSQL DDL. [Gateway startup](../standalone/rust-serve.md) · [Resource control PostgreSQL schema](../../deploy/schema/control-postgres.sql)
+
+## Personal SQLite gateway, schema version 1
+
+`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates four SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 1`, and verifies the identity and schema when it reopens an existing database. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
+
+All four tables use the configured resource ID as a `TEXT PRIMARY KEY`.
+
+| Table | Other columns | Stored values |
+|---|---|---|
+| `providers` | `api_key TEXT NOT NULL` | Literal upstream key for a built-in provider |
+| `models` | `api_base TEXT`, `api_key TEXT` | Nullable complete endpoint and upstream key for a custom model |
+| `mcps` | `url TEXT NOT NULL`, `api_key TEXT`, `allowed_tools TEXT NOT NULL` | Streamable HTTP endpoint, optional bearer token and a JSON array of permitted tool names |
+| `keys` | `verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)` | SHA-256 digest of the client key |
+
+The first transaction creates the schema and the default key verifier. The creating process holds the plaintext until its one-time local API response or shutdown. Upstream credentials are stored in plaintext for outbound calls, so the database and its backups contain those credentials. New requests use the saved configuration and in-flight requests retain their original generation. [Local resource API](../standalone/rust-serve.md#managing-resources)
 
 ## Resource control database: schema version 2
 
