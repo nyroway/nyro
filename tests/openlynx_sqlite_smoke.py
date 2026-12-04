@@ -1,6 +1,7 @@
 """Run after cargo build -p nyro --bin openlynx. All traffic stays on loopback."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -16,6 +17,40 @@ MODEL = "openlynx/team/assistant"
 PUBLIC_MODEL = "team/assistant"
 VENDOR_KEY = "env.OPENLYNX_SQLITE_FIXTURE"
 CLIENT_ERROR = range(400, 500)
+
+
+class ConsoleAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.scripts = []
+        self.styles = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "script" and attrs.get("type") == "module":
+            self.scripts.append(attrs["src"])
+        if tag == "link" and attrs.get("rel") == "stylesheet":
+            self.styles.append(attrs["href"])
+
+
+def check_console(listen):
+    status, mime, page = request_http(listen, "GET", "/console/")
+    assert (status, mime.split(";")[0]) == (200, "text/html"), (status, mime)
+    assets = ConsoleAssets()
+    assets.feed(page.decode())
+    assert assets.scripts and assets.styles
+    for url in assets.scripts + assets.styles:
+        assert url.startswith("/console/assets/")
+        code, mime, content = request_http(listen, "GET", url)
+        assert code == 200 and content and ("javascript" in mime if url in assets.scripts else "text/css" in mime)
+    for subpage in ("models", "models/providers", "mcps", "keys", "logs?kind=mcp", "settings"):
+        assert request_http(listen, "GET", "/console/" + subpage) == (200, "text/html; charset=utf-8", page)
+    for path in ("/console/assets/missing.js", "/console/unknown"):
+        assert request_http(listen, "GET", path)[0] == 404
+    for path in ("/console/", "/console/logs", assets.scripts[0]):
+        assert request_http(listen, "GET", path, headers={"Host": "foreign.invalid"})[0] == 403
+    status, mime, _ = request_http(listen, "GET", "/console/api/v1/logs?kind=unknown")
+    assert status == 400 and "application/json" in mime
 
 
 class LocalUpstream(Upstream):
@@ -34,6 +69,8 @@ class LocalUpstream(Upstream):
                                "finish_reason": "stop"}]}
         if value["messages"][0]["content"] == "private-usage-fixture":
             result["usage"] = {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
+        elif value["messages"][0]["content"] == "zero-usage-fixture":
+            result["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         data = json.dumps(result).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -95,6 +132,9 @@ def exercise(root, upstream):
     def models(key, expect=200):
         return request(listen, "GET", "/v1/models", key=key, expect=expect)
 
+    def reveal(key_id, **options):
+        return admin("POST", "key-secret", {"id": key_id}, **options)
+
     def chat(key, message="hello", expect=200):
         value = {"model": PUBLIC_MODEL, "messages": [{"role": "user", "content": message}]}
         result = request(listen, "POST", "/v1/chat/completions", value, key=key, expect=expect)
@@ -104,6 +144,7 @@ def exercise(root, upstream):
 
     with gateway("default"):
         assert db.is_file() and not (db.parent / "client.key").exists()
+        check_console(listen)
         assert admin("GET", "logs") == []
         assert admin("GET", "settings") == {"log_retention_days": 7}
         assert admin("PUT", "settings", {"log_retention_days": 14}) == {"log_retention_days": 14}
@@ -114,19 +155,23 @@ def exercise(root, upstream):
         for headers in ({"Origin": "https://foreign.invalid"}, {"Host": "foreign.invalid"},
                         {"Origin": "http://127.0.0.1:1"}):
             admin("GET", "keys", headers=headers, expect=CLIENT_ERROR)
-            admin("POST", "bootstrap-key", headers=headers, expect=CLIENT_ERROR)
-        first = admin("POST", "bootstrap-key", headers={"Origin": "http://" + address}, expect=(200, 201))
+            reveal("default", headers=headers, expect=403)
+        first = reveal("default", headers={"Origin": "http://" + address})
         assert first["id"] == "default" and first["key"]
         default_key = first["key"]
-        admin("POST", "bootstrap-key", expect=404)
+        assert reveal("default") == first
+        reveal("unknown", expect=404)
+        admin("GET", "key-secret", expect=405)
+        admin("POST", "key-secret", {"id": "default", "all": True}, expect=422)
         admin("DELETE", "keys/default", expect=409)
         assert models(default_key)["data"] == []
         for invalid_key in (None, "wrong-key", VENDOR_KEY):
             models(invalid_key, expect=401)
 
         created = admin("POST", "keys", {"id": "desktop"}, expect=201)
-        client = created["key"]
-        assert created["id"] == "desktop" and client and client != default_key
+        assert created == {"id": "desktop"}
+        client = reveal("desktop")["key"]
+        assert client and client != default_key
         admin("POST", "keys", {"id": "desktop"}, expect=CLIENT_ERROR)
         assert admin("PUT", "keys/desktop", {"id": "desktop"}) == {"id": "desktop"}
         for kind, resource in [("providers", provider), ("models", model), ("mcps", service)]:
@@ -206,10 +251,8 @@ def exercise(root, upstream):
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert tables - {"sqlite_sequence"} == {"providers", "models", "mcps", "keys", "logs", "settings"}
         assert connection.execute("PRAGMA application_id").fetchone()[0] == 0x4F4C5958
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
-    for path in db.parent.glob(db.name + "*"):
-        data = path.read_bytes()
-        assert all(key.encode() not in data for key in (default_key, client)), "plaintext client key in SQLite"
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert dict(connection.execute("SELECT id, secret FROM keys")) == {"default": default_key, "desktop": client}
 
     # A different home makes ignoring the explicit database path observable.
     other_home = root / "other-home"
@@ -217,7 +260,8 @@ def exercise(root, upstream):
     with gateway("database-restart", "--database", str(db), "--concurrency", "1", home=other_home):
         assert admin("GET", "settings") == {"log_retention_days": 14}
         assert admin("GET", "logs") == history
-        admin("POST", "bootstrap-key", expect=404)
+        assert reveal("default")["key"] == default_key
+        assert reveal("desktop")["key"] == client
         upstream.started.clear()
         upstream.release.clear()
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -248,7 +292,8 @@ def exercise(root, upstream):
         admin("DELETE", "keys/default", expect=CLIENT_ERROR)
     assert not (other_home / ".openlynx" / "openlynx.db").exists()
     with gateway("default-restart", "serve"):
-        admin("POST", "bootstrap-key", expect=404)
+        assert reveal("default")["key"] == default_key
+        reveal("desktop", expect=404)
         models(client, expect=401)
         assert models(default_key)["data"] == []
         for kind in ("models", "mcps", "providers"):
@@ -259,35 +304,34 @@ def exercise(root, upstream):
     for label, args in [("yaml", ["--config", str(config)]),
                         ("quick", ["--model", "quick", "--api-base", url + new_target])]:
         with gateway(label, *args):
+            for path in ("/console/", "/console/logs", "/console/assets/missing.js"):
+                assert request_http(listen, "GET", path)[0] == 404
             admin("GET", "keys", expect=404)
             admin("GET", "logs", expect=404)
             admin("GET", "settings", expect=404)
-            admin("POST", "bootstrap-key", expect=404)
+            reveal("default", expect=404)
             models(default_key, expect=401)
             file_key = (db.parent / "client.key").read_text().strip()
             assert [entry["id"] for entry in models(file_key)["data"]] == ["quick"]
 
-    unclaimed = str(other_home / "unclaimed.db")
-    with gateway("unclaimed", "--database", unclaimed, home=other_home):
-        assert admin("GET", "keys") == [{"id": "default"}]
-    with gateway("reissue", "serve", "--database", unclaimed, home=other_home):
-        admin("POST", "bootstrap-key", expect=404)
-        replacement = admin("POST", "keys", {"id": "replacement"}, expect=201)
-        assert models(replacement["key"])["data"] == []
-
-    with gateway("renamed-bootstrap", "--database", str(other_home / "rename.db"), home=other_home):
+    renamed_db = str(other_home / "rename.db")
+    with gateway("rename-key", "--database", renamed_db, home=other_home):
         for invalid_id in (".", "..", "é" * 1025):
             admin("POST", "keys", {"id": invalid_id}, expect=CLIENT_ERROR)
         at_limit = "é" * 1024
+        original = reveal("default")["key"]
         admin("PUT", "keys/default", {"id": at_limit})
         assert admin("GET", "keys/" + quote(at_limit, safe="")) == {"id": at_limit}
-        renamed = admin("POST", "bootstrap-key")
-        assert renamed["id"] == at_limit and models(renamed["key"])["data"] == []
-        admin("POST", "bootstrap-key", expect=404)
-    with gateway("rotated-bootstrap", "--database", str(other_home / "rotate.db"), home=other_home):
-        admin("PUT", "keys/default", {"id": "default", "key": "rotated-bootstrap-test-key"})
-        admin("POST", "bootstrap-key", expect=404)
-        assert models("rotated-bootstrap-test-key")["data"] == []
+        reveal("default", expect=404)
+        assert reveal(at_limit) == {"id": at_limit, "key": original}
+    with gateway("rotate-key", "--database", renamed_db, home=other_home):
+        assert reveal(at_limit)["key"] == original
+        assert admin("PUT", "keys/" + quote(at_limit, safe=""), {"id": "editor", "rotate": True}) == {"id": "editor"}
+        replacement = reveal("editor")["key"]
+        assert replacement != original and reveal("editor")["key"] == replacement
+        reveal(at_limit, expect=404)
+        models(original, expect=401)
+        assert models(replacement)["data"] == []
 
 
 def main():

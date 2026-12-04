@@ -6,13 +6,22 @@
 
 Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gateway and local JSON management API share `127.0.0.1:19530`. Use `--database PATH` to choose a different SQLite file and `--listen HOST:PORT` to change the listener. A new database starts with an empty model list and a generated client key.
 
-From a second terminal, claim the default client key while the process that created the database is running.
+Open `http://127.0.0.1:19530/console/` in a local browser. **Overview** shows the LLM base URL, configured MCP endpoints, usage in the retention window and recent requests. **Logs** filters requests by workload and loads older records on demand. Select a row to inspect reported token counts or the MCP method and tool result. An em dash means the value is unavailable.
+
+Open **Models → Providers** to configure a built-in provider, then add a model under **Models**. For a custom model, enter its configuration ID, full upstream endpoint and API key directly. Clients use the model name shown in the list. Under **Keys**, choose **Copy key** on the row you want, then paste it into your client. You can copy the same key again after restarting the gateway.
+
+Under **MCP**, add the upstream URL and the exact tool names clients may call. Add a bearer token if the upstream needs one. Copy the service endpoint from **Overview** and use it with the same client key. **Settings** controls the log retention period in days. Shortening it removes older records and updates the totals.
+
+When editing a resource in the console, leave its credential blank to keep it for the same destination. Selecting another provider or changing a custom model’s URL origin requires its API key. Changing an MCP server’s URL origin leaves it unauthenticated unless you enter a token for that server.
+
+To read a client key from a local terminal, supply its ID.
 
 ```sh
-curl -sS -X POST http://127.0.0.1:19530/console/api/v1/bootstrap-key
+curl -sS http://127.0.0.1:19530/console/api/v1/key-secret \
+  -H 'Content-Type: application/json' -d '{"id":"default"}'
 ```
 
-Save the `key` from the response `{"id":"default","key":"…"}` for your LLM and MCP clients. The endpoint returns the plaintext once, then responds with 404. If you rename the key before claiming it, the response carries its new ID. Rotating or deleting the key, or restarting the process, discards the unclaimed plaintext. To issue another key, send `{"id":"desktop"}` to `POST /console/api/v1/keys` and save the key from that response. Use a new ID for each key. SQLite stores a verifier for each client key.
+Use the `key` from `{"id":"default","key":"…"}` for your LLM and MCP clients. To generate another key, send `{"id":"desktop"}` to `POST /console/api/v1/keys`, then read it using its ID. SQLite stores the actual client and upstream keys. Keep the database and backups private.
 
 To add a model, save the following as `model.json` with your upstream endpoint and key.
 
@@ -29,11 +38,13 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
   -H 'Content-Type: application/json' --data-binary @model.json
 ```
 
-Clients can now use `my-chat` with the generated client key. The management API accepts local requests without a login. The connecting peer must be on loopback, the request must have a local host, and a browser's `Origin`, when present, must match the gateway origin. The browser console UI is planned for a later phase.
+Clients can now use `my-chat` with the generated client key. The management API accepts local requests without a login. The connecting peer must be on loopback, the request must have a local host, and a browser's `Origin`, when present, must match the gateway origin.
 
 A reverse proxy on loopback also appears local to the gateway. Forward only the gateway paths your clients need, such as `/v1/`, `/v1beta/`, or `/mcp/`, and keep `/console/` local.
 
 ### Managing resources
+
+`GET /console/api/v1/provider-catalog` lists built-in provider IDs, display names and suggested model names from the offline catalog. You may enter other model names. To rotate a client key, send `{"id":"desktop","rotate":true}` to `PUT /console/api/v1/keys/desktop`. The old key immediately stops authorizing new requests. Copy the replacement from **Keys** or read it via `POST /console/api/v1/key-secret`.
 
 Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and `keys`.
 
@@ -47,7 +58,7 @@ Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and
 
 URL-encode the configured ID when addressing an item. For example, `models/openlynx%2Fmy-chat` addresses the resource created above. A SQLite resource ID can occupy up to 2048 UTF-8 bytes. The complete IDs `.` and `..` are reserved.
 
-Requests use the same provider, model and MCP fields as personal YAML. SQLite takes `api_key` literally, including a value such as `env.MY_KEY`. Reads expose `has_api_key` for upstream credentials. On PUT, omitting `api_key` keeps its current value. Use an explicit `null` to clear an optional credential, such as an MCP bearer token. Client key reads return only `id`. Deleting the last client key returns 409.
+Requests use the same provider, model and MCP fields as personal YAML. SQLite takes `api_key` literally, including a value such as `env.MY_KEY`. Reads expose `has_api_key` for upstream credentials. On PUT, omitting `api_key` keeps its current value. Use an explicit `null` to clear an optional credential, such as an MCP bearer token. Client key list, detail, create and update responses contain only `id`. Deleting the last client key returns 409.
 
 When a custom model endpoint contains a query string, management responses return the `api_base` up to the path and set `has_url_query: true`. To preserve the stored query, send that same `api_base` and flag back on PUT. To replace or remove the query, omit the flag and supply the full desired `api_base`. MCP endpoint URLs reject query strings.
 
@@ -202,6 +213,8 @@ Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new rev
 
 ## Local verification
 
-Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`, then `cargo build -p nyro --bin openlynx`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
+Build once with `make openlynx` (Rust, Node.js 22.13+ and pnpm 11). On systems without Make, run `pnpm -C webui-new install --frozen-lockfile`, `pnpm -C webui-new build`, then `cargo build --locked -p nyro --bin openlynx`. Rebuild the frontend after UI edits and then rebuild the binary. The binary embeds the resulting files. Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
+
+For browser acceptance, install Python Playwright and Chromium with `python3 -m pip install playwright` and `python3 -m playwright install chromium`, then run `python3 tests/openlynx_console_smoke.py`. The test starts a temporary database and a loopback upstream.
 
 PostgreSQL integration requires an empty disposable database, supplied through `NYRO_TEST_CONTROL_POSTGRES_URL`: run `cargo test -p nyro-control --test resources postgres_resources -- --ignored`. The test leaves its resources in that database. It is not run without an explicit database setting.

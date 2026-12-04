@@ -2,6 +2,7 @@
 mod database;
 mod http;
 mod logs;
+mod web;
 
 use database::Database;
 pub(crate) use http::mount;
@@ -24,7 +25,6 @@ use tokio::sync::Mutex;
 struct Managed {
     writable: bool,
     config: StoredConfig,
-    bootstrap_key: Option<String>,
 }
 
 pub(crate) struct Console {
@@ -40,7 +40,7 @@ impl Console {
         application: Arc<bootstrap::Application>,
         host: Arc<Host<GatewayRuntime>>,
     ) -> anyhow::Result<Arc<Self>> {
-        let (mut store, bootstrap_key) = Store::open(path, client_key::generate).await?;
+        let mut store = Store::open(path, client_key::generate).await?;
         let config = store.load().await?;
         let runtime = candidate(&application, &config)?;
         let database = Database::start(store)?;
@@ -52,7 +52,6 @@ impl Console {
             state: Mutex::new(Managed {
                 writable: true,
                 config,
-                bootstrap_key,
             }),
             database,
             application,
@@ -76,11 +75,7 @@ impl Console {
         // even if its HTTP client disconnects between them.
         tokio::spawn(async move {
             let mut state = self.state.lock().await;
-            let Managed {
-                writable,
-                config,
-                bootstrap_key,
-            } = &mut *state;
+            let Managed { writable, config } = &mut *state;
             if !*writable {
                 return Err(Error::Storage);
             }
@@ -104,11 +99,6 @@ impl Console {
                     return Err(Error::OutcomeUnknown);
                 }
                 return Err(Error::Storage);
-            }
-            if let Some(verifier) = bootstrap_key.as_deref().map(nyro_authn::key_digest)
-                && !next.keys.values().any(|v| *v == verifier)
-            {
-                *bootstrap_key = None;
             }
             *config = next;
             Ok(response)
@@ -166,8 +156,8 @@ mod tests {
         );
         console.close().await.unwrap();
 
-        let (mut reopened, new_key) = Store::open(&path, || unreachable!()).await.unwrap();
-        assert!(new_key.is_none());
+        let mut reopened = Store::open(&path, || unreachable!()).await.unwrap();
+
         let config = reopened.load().await.unwrap();
         assert!(config.keys.contains_key("default"));
         assert!(!config.keys.contains_key("unpublished"));

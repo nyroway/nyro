@@ -43,7 +43,7 @@ Claude Code · Codex CLI · Gemini CLI · OpenCode
 
 Nyro 同时提供 **桌面应用**（macOS / Windows / Linux）和 **独立服务端二进制**，适用于无头部署与自托管场景。
 
-通过 `cargo build -p nyro --bin openlynx` 构建实验性个人网关，再运行 `./target/debug/openlynx`。网关打开 `~/.openlynx/openlynx.db`，在 `127.0.0.1:19530` 同时提供网关和本地管理 API。首次启动时，调用 `POST /console/api/v1/bootstrap-key` 领取客户端密钥。[个人 SQLite 网关](docs/standalone/rust-serve_CN.md#个人-sqlite-网关)
+使用 Rust、Node.js 22.13+ 和 pnpm 11 运行 `make openlynx`，再运行 `./target/debug/openlynx`。打开 `http://127.0.0.1:19530/console/` 即可复制客户端端点、查看用量，以及保存在本地 SQLite 中的 LLM 和 MCP 请求记录。在 **密钥** 页点击 `default` 行的 **复制密钥**，即可配置第一个客户端。[个人 SQLite 网关](docs/standalone/rust-serve_CN.md#个人-sqlite-网关)
 
 要使用 YAML 配置，运行 `openlynx --config gateway.yaml`。只需一个模型时，设置 `DEEPSEEK_API_KEY` 后运行 `openlynx --model deepseek/deepseek-flash`。[单模型快速启动](docs/standalone/rust-serve_CN.md#单模型快速启动) · [内置厂商](docs/standalone/rust-serve_CN.md#内置厂商) · [YAML 示例](docs/standalone/openlynx.yaml)
 

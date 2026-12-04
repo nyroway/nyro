@@ -63,7 +63,7 @@ pub struct KeyAuth {
     identities: HashMap<[u8; 32], KeyState>,
 }
 
-/// SHA-256 verifier for an API key, shared by key storage and authentication.
+/// SHA-256 verifier used by the in-memory authenticator.
 pub fn key_digest(secret: &str) -> [u8; 32] {
     Sha256::digest(secret.as_bytes()).into()
 }
@@ -88,7 +88,7 @@ impl KeyAuth {
         }))
     }
 
-    /// Load persisted verifiers for independently named, non-expiring keys of one subject.
+    /// Authenticate independently named, non-expiring keys for one subject.
     pub fn for_digests(
         subject: &str,
         keys: Vec<(String, [u8; 32])>,

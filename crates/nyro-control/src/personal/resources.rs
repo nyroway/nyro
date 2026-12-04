@@ -1,6 +1,6 @@
 //! Edit personal gateway resources without exposing stored credentials.
 use crate::Error;
-use nyro_config::gateway::{StoredConfig, client_key_digest};
+use nyro_config::gateway::{StoredConfig, validate_client_key};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
@@ -177,6 +177,8 @@ fn edit_rows<T: Serialize + DeserializeOwned>(
 struct KeyInput {
     id: String,
     key: Option<String>,
+    #[serde(default)]
+    rotate: bool,
 }
 
 fn edit_key(
@@ -186,7 +188,7 @@ fn edit_key(
     generate: impl FnOnce() -> String,
 ) -> Result<Option<Value>, Error> {
     let previous = previous_id
-        .map(|id| state.keys.get(id).copied().ok_or(Error::NotFound))
+        .map(|id| state.keys.get(id).ok_or(Error::NotFound))
         .transpose()?;
     let Some(value) = value else {
         if state.keys.len() == 1 {
@@ -201,39 +203,38 @@ fn edit_key(
         ));
     }
     let input: KeyInput = serde_json::from_value(value).map_err(|_| {
-        Error::InvalidResource("Expected a client key with a string id and an optional string key.")
+        Error::InvalidResource(
+            "Expected a client key with id, an optional key and an optional rotate flag.",
+        )
     })?;
+    if input.rotate && (previous.is_none() || input.key.is_some()) {
+        return Err(Error::InvalidResource(
+            "To rotate, update an existing key and omit key.",
+        ));
+    }
     if previous_id != Some(input.id.as_str()) && state.keys.contains_key(&input.id) {
         return Err(Error::AlreadyExists);
     }
-    let mut issued = None;
-    let digest = match (input.key, previous) {
-        (Some(key), _) => client_key_digest(&key).map_err(|_| {
-            Error::InvalidResource("key must be nonempty printable ASCII without spaces.")
-        })?,
-        (None, Some(digest)) => digest,
-        (None, None) => {
-            let key = generate();
-            let digest = client_key_digest(&key).map_err(|_| Error::Invalid)?;
-            issued = Some(key);
-            digest
-        }
+    let secret = match (input.key, previous) {
+        (Some(key), _) => key,
+        (None, Some(key)) if !input.rotate => key.clone(),
+        (None, _) => generate(),
     };
+    validate_client_key(&secret).map_err(|_| {
+        Error::InvalidResource("key must be nonempty printable ASCII without spaces.")
+    })?;
     if state
         .keys
         .iter()
-        .any(|(id, value)| Some(id.as_str()) != previous_id && *value == digest)
+        .any(|(id, value)| Some(id.as_str()) != previous_id && *value == secret)
     {
         return Err(Error::AlreadyExists);
     }
     if let Some(id) = previous_id {
         state.keys.remove(id);
     }
-    let mut view = json!({ "id": input.id });
-    if let Some(key) = issued {
-        view["key"] = Value::String(key);
-    }
-    state.keys.insert(input.id, digest);
+    let view = json!({ "id": input.id });
+    state.keys.insert(input.id, secret);
     Ok(Some(view))
 }
 
@@ -297,7 +298,53 @@ mod tests {
     }
 
     #[test]
-    fn stored_key_rename_keeps_verifier_and_rotation_revokes_old_key() {
+    fn rotation_replaces_the_stored_key_and_returns_only_its_id() {
+        let mut state = StoredConfig::default();
+        edit(
+            &mut state,
+            Kind::Keys,
+            None,
+            Some(json!({"id":"editor","key":"old-key"})),
+            || unreachable!(),
+        )
+        .unwrap();
+        for (previous, input) in [
+            (None, json!({"id":"new","rotate":true})),
+            (
+                Some("editor"),
+                json!({"id":"editor","key":"ambiguous","rotate":true}),
+            ),
+        ] {
+            assert!(
+                edit(
+                    &mut state,
+                    Kind::Keys,
+                    previous,
+                    Some(input),
+                    || unreachable!()
+                )
+                .is_err()
+            );
+        }
+        let response = edit(
+            &mut state,
+            Kind::Keys,
+            Some("editor"),
+            Some(json!({"id":"editor","rotate":true})),
+            || "new-key".into(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(response, json!({"id":"editor"}));
+        assert_eq!(state.keys["editor"], "new-key");
+        let keys = state.compile().unwrap().keys;
+        assert!(keys.authenticate("old-key").is_err());
+        assert!(keys.authenticate("new-key").is_ok());
+        assert_eq!(list(&state, Kind::Keys), vec![json!({"id":"editor"})]);
+    }
+
+    #[test]
+    fn renaming_preserves_the_key_and_replacing_it_revokes_the_old_value() {
         let mut config = StoredConfig::default();
         let mut change = |previous, body| {
             edit(&mut config, Kind::Keys, previous, Some(body), || {
@@ -305,7 +352,7 @@ mod tests {
             })
         };
         let created = change(None, json!({"id":"first"})).unwrap().unwrap();
-        assert_eq!(created["key"], "newly-generated");
+        assert_eq!(created, json!({"id":"first"}));
         let renamed = change(Some("first"), json!({"id":"renamed"}))
             .unwrap()
             .unwrap();

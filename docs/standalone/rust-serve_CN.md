@@ -6,13 +6,22 @@
 
 运行 `openlynx` 或 `openlynx serve`，即可打开 `~/.openlynx/openlynx.db`。网关和本地 JSON 管理 API 共用 `127.0.0.1:19530`。使用 `--database PATH` 指定其他 SQLite 文件，使用 `--listen HOST:PORT` 修改监听地址。新库的模型列表为空，网关自动生成第一个客户端密钥。
 
-在另一个终端中领取默认客户端密钥。此时，创建数据库的进程应仍在运行。
+在本机浏览器打开 `http://127.0.0.1:19530/console/`。**概览**显示 LLM 基础地址、已配置的 MCP 服务端点、保留期内的用量及最近请求。**日志**支持按 LLM 或 MCP 筛选并加载更早的记录。点击列表行可以查看上游报告的 Token 数或 MCP 方法及工具结果。缺失值显示为 `—`。
+
+在 **模型 → 厂商** 配置内置厂商，然后在 **模型** 页添加模型。自定义模型可以直接填写配置 ID、完整上游端点和 API 密钥。客户端调用时使用列表中的客户端模型名。在 **密钥** 页，点击目标行的 **复制密钥**，然后粘贴到客户端。重启网关后仍可复制同一把密钥。
+
+在 **MCP** 页填写上游地址和允许客户端调用的完整工具名。上游需要认证时可填写 Bearer 令牌。在**概览**中复制服务端点，使用同一把客户端密钥连接。**设置**页可以修改日志保留天数，缩短保留期会清理过期记录并更新统计。
+
+在控制台编辑资源时，目标相同可以留空以保留凭证。切换厂商，或更改自定义模型上游 URL 的协议、主机或端口时，需要填写对应的 API 密钥。更改 MCP 上游地址的来源时可以填写新令牌，留空将不携带令牌连接。
+
+也可以在本机终端按 ID 读取客户端密钥。
 
 ```sh
-curl -sS -X POST http://127.0.0.1:19530/console/api/v1/bootstrap-key
+curl -sS http://127.0.0.1:19530/console/api/v1/key-secret \
+  -H 'Content-Type: application/json' -d '{"id":"default"}'
 ```
 
-将响应 `{"id":"default","key":"…"}` 中的 `key` 保存到 LLM 和 MCP 客户端。明文只返回一次，再次调用返回 404。领取前给密钥改名时，领取结果会使用新 ID。轮换密钥、删除密钥或重启进程都会丢弃尚未领取的明文。需要新密钥时，向 `POST /console/api/v1/keys` 发送 `{"id":"desktop"}`，保存响应中的密钥。每个新密钥需要独立的 ID。SQLite 只保存客户端密钥的校验值。
+将响应 `{"id":"default","key":"…"}` 中的 `key` 粘贴到 LLM 或 MCP 客户端。要生成另一把密钥，向 `POST /console/api/v1/keys` 发送 `{"id":"desktop"}`，再用该 ID 读取密钥。SQLite 保存客户端和上游密钥的原值，请限制对数据库及备份的访问。
 
 要添加模型，将以下内容保存为 `model.json`，填入上游端点和实际密钥。
 
@@ -29,11 +38,13 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
   -H 'Content-Type: application/json' --data-binary @model.json
 ```
 
-客户端现在可以使用已领取的密钥调用 `my-chat`。管理 API 默认允许本机免登录访问。连接来源必须是回环地址，请求中的主机必须是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。网页控制台将在后续阶段接入。
+客户端现在可以使用复制的密钥调用 `my-chat`。管理 API 默认允许本机免登录访问。连接来源必须是回环地址，请求中的主机必须是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。
 
 从回环地址连接的反向代理也会被网关识别为本机。请只转发客户端需要的网关路径，例如 `/v1/`、`/v1beta/` 或 `/mcp/`，将 `/console/` 限于本机访问。
 
 ### 管理资源
+
+`GET /console/api/v1/provider-catalog` 返回离线目录中的内置厂商 ID、显示名称和建议模型名，用户也可以填写其他模型名。向 `PUT /console/api/v1/keys/desktop` 发送 `{"id":"desktop","rotate":true}` 即可轮换密钥。旧密钥会立即停止授权新请求。新密钥可在 **密钥** 页复制，或通过 `POST /console/api/v1/key-secret` 读取。
 
 `/console/api/v1/` 下提供 `providers`、`models`、`mcps` 和 `keys` 四个集合。
 
@@ -47,7 +58,7 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
 
 访问单个资源时，对配置中的完整 ID 进行 URL 编码。例如，`models/openlynx%2Fmy-chat` 对应上面创建的模型。SQLite 资源 ID 的 UTF-8 编码最长为 2048 字节。`.` 和 `..` 不能单独用作 ID。
 
-厂商、模型和 MCP 的字段与个人 YAML 配置相同。通过 API 设置的 `api_key` 按字面值保存，`env.MY_KEY` 也会作为实际密钥。读取时用 `has_api_key` 表示是否已配置上游密钥。PUT 省略 `api_key` 时保留原值，显式传 `null` 可以清除可选凭证，例如 MCP 的 Bearer token。读取客户端密钥只返回 `id`。删除最后一个客户端密钥会返回 409。
+厂商、模型和 MCP 的字段与个人 YAML 配置相同。通过 API 设置的 `api_key` 按字面值保存，`env.MY_KEY` 也会作为实际密钥。读取时用 `has_api_key` 表示是否已配置上游密钥。PUT 省略 `api_key` 时保留原值，显式传 `null` 可以清除可选凭证，例如 MCP 的 Bearer token。客户端密钥的列表、详情、创建和更新接口均只返回 `id`。删除最后一个客户端密钥会返回 409。
 
 自定义模型的上游 URL 含查询参数时，管理响应中的 `api_base` 只返回到路径部分，并标记 `has_url_query: true`。PUT 原样提交该 `api_base` 和标记会保留原查询参数。要替换或移除查询参数，省略标记并提交期望的完整 `api_base`。MCP 端点 URL 不接受查询参数。
 
@@ -204,6 +215,8 @@ openlynx serve --database ./control.db --admin-token-file ./admin.token \
 
 ## 本地验证
 
-运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 和 `cargo build -p nyro --bin openlynx` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+使用 Rust、Node.js 22.13+ 和 pnpm 11 运行 `make openlynx`。没有 Make 时依次运行 `pnpm -C webui-new install --frozen-lockfile`、`pnpm -C webui-new build` 和 `cargo build --locked -p nyro --bin openlynx`。修改前端后先构建页面，再构建二进制。运行时页面已内嵌到二进制中。运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+
+浏览器验收需要 Python Playwright 和 Chromium。安装方式为 `python3 -m pip install playwright` 和 `python3 -m playwright install chromium`，再运行 `python3 tests/openlynx_console_smoke.py`。测试会启动临时数据库和本地模拟上游。
 
 PostgreSQL 集成测试需要通过 `NYRO_TEST_CONTROL_POSTGRES_URL` 明确指定一个空的临时数据库，再运行 `cargo test -p nyro-control --test resources postgres_resources -- --ignored`。测试会在该库保留测试资源；没有明确的数据库设置时不会执行。

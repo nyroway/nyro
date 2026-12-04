@@ -117,20 +117,34 @@ async fn remove(
     console.mutate(Kind::parse(&kind)?, Some(id), None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn bootstrap_key(State(console): State<Arc<Console>>) -> Result<Json<Value>, ApiError> {
-    let mut state = console.state.lock().await;
+async fn provider_catalog() -> Json<Vec<Value>> {
+    Json(nyro_provider::PROVIDERS.iter().map(|provider| {
+        json!({ "id": provider.id, "name": provider.name, "models": provider.models })
+    }).collect())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyId {
+    id: String,
+}
+
+async fn key_secret(
+    State(console): State<Arc<Console>>,
+    body: Result<Json<KeyId>, JsonRejection>,
+) -> Response {
+    let id = match body {
+        Ok(Json(key)) => key.id,
+        Err(error) => return invalid_json(error),
+    };
+    let state = console.state.lock().await;
     if !state.writable {
-        return Err(ApiError(Error::Storage));
+        return ApiError(Error::Storage).into_response();
     }
-    let key = state.bootstrap_key.take().ok_or(Error::NotFound)?;
-    let verifier = nyro_authn::key_digest(&key);
-    let (id, _) = state
-        .config
-        .keys
-        .iter()
-        .find(|(_, v)| **v == verifier)
-        .ok_or(Error::NotFound)?;
-    Ok(Json(json!({"id": id, "key": key})))
+    match state.config.keys.get(&id) {
+        Some(key) => Json(json!({ "id": id, "key": key })).into_response(),
+        None => ApiError(Error::NotFound).into_response(),
+    }
 }
 
 fn invalid_json(error: JsonRejection) -> Response {
@@ -208,19 +222,19 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
         .route("/logs", get(request_logs))
         .route("/logs/summary", get(log_summary))
         .route("/settings", get(settings).put(save_settings))
-        .route("/bootstrap-key", post(bootstrap_key))
+        .route("/provider-catalog", get(provider_catalog))
+        .route("/key-secret", post(key_secret))
         .route("/:kind", get(list).post(create))
         .route("/:kind/*id", get(item).put(replace).delete(remove))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(MAX_CONFIG_BYTES))
-        .layer(middleware::from_fn(local_only))
         .with_state(console);
-    gateway.layer(axum::Extension(recorder)).nest(
-        "/console",
-        Router::new()
-            .nest("/api/v1", api)
-            .fallback(|| async { StatusCode::NOT_FOUND }),
-    )
+    let console = super::web::routes()
+        .nest("/api/v1", api)
+        .layer(middleware::from_fn(local_only));
+    gateway
+        .layer(axum::Extension(recorder))
+        .nest_service("/console", console)
 }
 
 fn loopback(ip: IpAddr) -> bool {

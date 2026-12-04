@@ -2,7 +2,7 @@
 
 [English](rust-proxy.md)
 
-使用 `cargo build -p nyro --bin openlynx` 构建根二进制。这个源码入口与已发布的桌面应用及 `nyro-server` 独立。
+使用 `make openlynx` 构建包含控制台的根二进制。这个源码入口与已发布的桌面应用及 `nyro-server` 独立。
 
 ```sh
 export UPSTREAM_MODEL=your-backend-model

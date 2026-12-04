@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Playwright 1.60 ships its Linux Chromium headless shell for Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
 
@@ -49,11 +50,36 @@ jobs:
           pnpm -C webui install --frozen-lockfile
           pnpm -C webui build
 
+      - name: Build and check the OpenLynx console
+        run: |
+          make openlynx-console
+          pnpm -C webui-new exec eslint src/main.tsx src/console vite.config.ts
+
+      - name: Share the embedded console with Rust tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: openlynx-console-assets
+          path: webui-new/dist/
+          retention-days: 1
+
       - name: Rust fmt check
         run: cargo fmt --all -- --check
 
       - name: Cargo check
         run: cargo check --workspace --exclude nyro-desktop
+
+      - name: Exercise the OpenLynx SQLite gateway and console routes
+        run: |
+          cargo build --locked -p nyro --bin openlynx
+          python3 tests/openlynx_sqlite_smoke.py
+
+      - name: Check the embedded console in Chromium
+        run: |
+          python3 -m venv "$RUNNER_TEMP/console-browser"
+          source "$RUNNER_TEMP/console-browser/bin/activate"
+          python -m pip install playwright==1.60.0
+          python -m playwright install --with-deps --only-shell chromium
+          python tests/openlynx_console_smoke.py
 
       - name: Build nyro-server (debug)
         run: cargo build -p nyro-server
@@ -191,6 +217,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
             pkg-config libssl-dev
+
+      - name: Restore the built OpenLynx console
+        uses: actions/download-artifact@v4
+        with:
+          name: openlynx-console-assets
+          path: webui-new/dist
 
       - name: Run unit tests
         run: cargo test --workspace --exclude nyro-desktop --exclude nyro-server
