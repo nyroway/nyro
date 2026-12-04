@@ -25,15 +25,18 @@ interface Summary {
   total_tokens: number | null;
 }
 
-export type ResourceKind = "models" | "providers" | "keys";
+export type ResourceKind = "models" | "providers" | "mcps" | "keys";
 export interface Resource {
   id: string;
   api_base?: string | null;
   has_api_key?: boolean;
   has_url_query?: boolean;
+  url?: string;
+  allowed_tools?: string[];
 }
 export interface CatalogProvider { id: string; name: string; models: string[] }
 export interface IssuedKey { id: string; key: string }
+interface Settings { log_retention_days: number }
 
 async function send(path: string, init: RequestInit) {
   const response = await fetch("/console/api/v1/" + path, {
@@ -81,6 +84,14 @@ export async function deleteResource(kind: ResourceKind, id: string) {
   await send(kind + "/" + encodeURIComponent(id), { method: "DELETE" });
 }
 
+export function getSettings(signal: AbortSignal) {
+  return read<Settings>("settings", signal);
+}
+
+export function saveSettings(days: number) {
+  return api<Settings>("settings", { method: "PUT", body: JSON.stringify({ log_retention_days: days }) });
+}
+
 export async function getResources(signal: AbortSignal) {
   const [models, servers, keys] = await Promise.all(
     ["models", "mcps", "keys"].map(path => read<Resource[]>(path, signal)),
@@ -98,7 +109,7 @@ export function getLogs(kind: Filter, limit: number, before: number | undefined,
 export async function getActivity(signal: AbortSignal) {
   const [summary, settings, recent] = await Promise.all([
     read<Summary>("logs/summary", signal),
-    read<{ log_retention_days: number }>("settings", signal),
+    getSettings(signal),
     getLogs("all", 4, undefined, signal),
   ]);
   return { summary, days: settings.log_retention_days, recent };

@@ -45,12 +45,12 @@ export function Overview({ c, locale }: { c: Copy; locale: Locale }) {
     {resources.isError ? <QueryError error={resources.error} retry={() => void resources.refetch()} c={c} /> :
       resources.data && <div className="shortcuts">
         <Link to="/models"><Grid2X2 />{c.models}<small>{count(resources.data.models, locale)}</small></Link>
-        <span><Plug />MCP<small>{count(servers.length, locale)}</small></span>
+        <Link to="/mcps"><Plug />MCP<small>{count(servers.length, locale)}</small></Link>
         <Link to="/keys"><KeyRound />{c.keys}<small>{count(resources.data.keys, locale)}</small></Link>
       </div>}
     <section className="activity">
       <div className="section-heading"><h2>{c.activity}</h2>
-        {activity.data && <small>{c.days.replace("{n}", count(activity.data.days, locale))}</small>}</div>
+        {activity.data && <small>{activity.data.days === 1 ? c.oneDay : c.days.replace("{n}", count(activity.data.days, locale))}</small>}</div>
       {activity.isPending ? <p className="loading" role="status">{c.loading}</p> :
         activity.isError ? <QueryError error={activity.error} retry={() => void activity.refetch()} c={c} /> :
         <><dl className="stats">{[

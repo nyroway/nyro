@@ -5,7 +5,7 @@ The Rust unit tests, Python smoke tests and pytest suites can each be run locall
 | Suite | Layer | Validates | CI Job |
 |-------|-------|-----------|--------|
 | Unit tests | Rust | Pure protocol/transformer logic, `nyro-tools` internals | `unit-tests` |
-| [Personal console](../standalone/rust-serve.md#local-verification) | OpenLynx + Chromium | Embedded routes, live SQLite usage and logs, workload filters and pagination | `build` |
+| [Personal console](../standalone/rust-serve.md#local-verification) | OpenLynx + Chromium | Resource edits, client key rotation, LLM and MCP calls, log pagination and retention | `build` |
 | Proxy E2E (protocol matrix) | Python pytest | `client_protocol × recorded_fixture` round-trip through `nyro-server` | `e2e-proxy-tests` |
 | Admin E2E | Python pytest | `nyro-server` full-mode admin API + SQLite | `e2e-admin-tests` |
 | Storage E2E | Python pytest | SQLite ↔ Postgres / pgvector behavioural equivalence | `storage-tests` (daily) |

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plus, Search } from "lucide-react";
+import { Building2, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, Search } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import { claimKey, deleteResource, getCatalog, getClaimStatus, listResources, saveResource,
   type IssuedKey, type Resource, type ResourceKind } from "./api";
@@ -10,23 +10,22 @@ import { QueryError } from "./request-logs";
 import { viewResource } from "./resource-fields";
 import { ResourceForm } from "./resource-form";
 
-type Selection = { mode: "create" } | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
-  | { mode: "secret"; issued: IssuedKey };
+type Selection = { mode: "create" } | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource };
 
-function KeySecret({ issued, c, close }: { issued: IssuedKey; c: Copy; close: () => void }) {
+export function KeySecret({ issued, c, close }: { issued: IssuedKey; c: Copy; close: () => void }) {
   const [message, setMessage] = useState("");
   async function copy() {
     try { await navigator.clipboard.writeText(issued.key); setMessage(c.copied); }
     catch { setMessage(c.manualKey); }
   }
-  return <><strong>{issued.id}</strong><p>{c.keyOnce}</p>
+  return <Drawer title={c.saveKey} closeLabel={c.close} onClose={close}><strong>{issued.id}</strong><p>{c.keyOnce}</p>
     <output aria-label={c.clientKey} className="key-secret">{issued.key}</output>
     <div className="form-actions"><button className="button" onClick={() => void copy()}><CopyIcon />{c.copyKey}</button>
       <button className="button primary" onClick={close}>{c.done}</button></div>
-    <p role="status">{message}</p></>;
+    <p role="status">{message}</p></Drawer>;
 }
 
-export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
+export function Resources({ kind, c, onIssued }: { kind: ResourceKind; c: Copy; onIssued: (key: IssuedKey) => void }) {
   const [search, setSearch] = useState("");
   const [selection, select] = useState<Selection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -39,6 +38,7 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
   const config = {
     models: { title: c.models, description: c.modelsIntro, add: c.addModel, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
     providers: { title: c.providers, description: c.providersIntro, add: c.addProvider, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
+    mcps: { title: c.mcpServers, description: c.mcpIntro, add: c.addServer, icon: Plug, headers: [c.server, c.allowedTools, c.upstreamUrl] },
     keys: { title: c.keys, description: c.keysIntro, add: c.addKey, icon: KeyRound, headers: [c.keyId, c.keyAccess, c.clientKey] },
   }[kind];
   const rows = list.data ?? [];
@@ -60,7 +60,8 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
     setError("");
     try {
       const saved = await operation();
-      select(saved?.key ? { mode: "secret", issued: { id: saved.id, key: saved.key } } : null);
+      select(null);
+      if (saved?.key) onIssued({ id: saved.id, key: saved.key });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -90,14 +91,14 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
             <span className={"plate " + kind}><config.icon /></span><span><strong>{view.title}</strong>{view.subtitle && <small>{view.subtitle}</small>}</span>
           </button></td><td>{view.columns[0]}</td><td className="optional-col">{view.columns[1]}</td><td><ChevronRight /></td></tr>)}</tbody>
       </table></div> : <div className="feedback"><config.icon /><strong>{term ? c.noResults : c.noResources}</strong></div>}</div>}
-    {selection && <Drawer title={selection.mode === "secret" ? c.saveKey : selection.mode === "delete" ? c.confirmDelete :
+    {selection && <Drawer title={selection.mode === "delete" ? c.confirmDelete :
       selection.mode === "rotate" ? c.rotateTitle : selection.mode === "create" ? config.add : detail?.title ?? config.title}
       closeLabel={c.close} busy={busy} onClose={() => open(null)}>
-      {selection.mode === "secret" && <KeySecret issued={selection.issued} c={c} close={() => open(null)} />}
       {(selection.mode === "create" || selection.mode === "edit") && <ResourceForm kind={kind} row={row} rows={rows} catalog={providers}
         busy={busy} c={c} cancel={() => open(null)} onSave={body => void write(() => saveResource(kind, row?.id, body))} />}
       {selection.mode === "detail" && detail && <><dl>{detail.details.map(([name, value]) =>
-        <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl><div className="form-actions">
+        <div key={name}><dt>{name}</dt><dd>{Array.isArray(value) ?
+          <ul className="tool-names">{value.map(tool => <li key={tool}>{tool}</li>)}</ul> : value}</dd></div>)}</dl><div className="form-actions">
         <button className="button" onClick={() => open({ mode: "edit", row: selection.row })}>{c.edit}</button>
         {kind === "keys" && <button className="button" onClick={() => open({ mode: "rotate", row: selection.row })}>{c.rotate}</button>}
         <button className="button danger" onClick={() => open({ mode: "delete", row: selection.row })}>{c.remove}</button></div></>}

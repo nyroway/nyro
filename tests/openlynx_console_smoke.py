@@ -1,9 +1,11 @@
 """Browser acceptance for the embedded console. See docs/standalone/rust-serve.md."""
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 import tempfile
 import threading
+import sqlite3
+import time
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -15,7 +17,14 @@ from rust_resource_smoke import port, process
 def manage_client_keys(page, listen):
     nav = page.get_by_role("navigation", name="Navigation")
     dialog = page.get_by_role("dialog")
+    existing_id = "editor with spaces "
+    request(listen, "POST", "/console/api/v1/keys", {"id": existing_id, "key": "fixture-preserve-id"}, expect=201)
     nav.get_by_role("link", name="Keys").click()
+    page.get_by_role("button", name=existing_id.strip(), exact=True).click()
+    dialog.get_by_role("button", name="Edit", exact=True).click()
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert {"id": existing_id} in request(listen, "GET", "/console/api/v1/keys")
     page.get_by_role("button", name="Create key").click()
     dialog.get_by_label("Key ID").fill("editor")
     dialog.get_by_role("button", name="Save", exact=True).click()
@@ -44,10 +53,25 @@ def configure_llm(page, listen, url):
     nav.get_by_role("link", name="Keys").click()
     # Loading the list or the claim status must never consume the one-time key.
     page.reload()
+    held = []
+    def hold_claim(route):
+        if route.request.method == "POST":
+            held.append((route, route.fetch()))
+        else:
+            route.continue_()
+    claim_path = "**/console/api/v1/bootstrap-key"
+    page.route(claim_path, hold_claim)
     page.get_by_role("button", name="Claim default key").click()
+    nav.get_by_role("link", name="Overview").click()
+    expect(page.get_by_role("heading", name="Connect to OpenLynx")).to_be_visible()
+    route, response = held.pop()
+    route.fulfill(response=response)
+    page.unroute(claim_path)
+    expect(dialog.get_by_label("Client key", exact=True)).to_be_visible()
     key = dialog.get_by_label("Client key", exact=True).inner_text()
     assert key
     dialog.get_by_role("button", name="Done").click()
+    nav.get_by_role("link", name="Keys").click()
     expect(page.get_by_role("button", name="Claim default key")).to_have_count(0)
     nav.get_by_role("link", name="Models").click()
     page.get_by_role("link", name="Providers", exact=True).click()
@@ -79,10 +103,65 @@ def configure_llm(page, listen, url):
     return key
 
 
+def configure_mcp(page, listen, key, url):
+    nav = page.get_by_role("navigation", name="Navigation")
+    dialog = page.get_by_role("dialog")
+    nav.get_by_role("link", name="MCP", exact=True).click()
+    page.get_by_role("button", name="Add server").click()
+    dialog.get_by_label("Server ID").fill("files")
+    dialog.get_by_label("Upstream URL").fill(url + "/tools")
+    dialog.get_by_role("textbox", name="Tool name 1").fill("broken")
+    dialog.get_by_role("button", name="Add tool").click()
+    dialog.get_by_role("textbox", name="Tool name 2").fill("read")
+    dialog.get_by_label("Upstream token").fill(UPSTREAM)
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name="files", exact=True).click()
+    expect(dialog).to_contain_text("/mcp/files")
+    dialog.get_by_role("button", name="Edit", exact=True).click()
+    expect(dialog.get_by_label("Upstream token")).to_have_value("")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert mcp(listen, key, "tools/call", "read")["result"]["structuredContent"] == [1, 2]
+    mcp(listen, key, "tools/call", "stream", expect=403)
+    nav.get_by_role("link", name="Overview").click()
+
+
+def verify_destination_edits(page, listen, url):
+    nav = page.get_by_role("navigation", name="Navigation")
+    dialog = page.get_by_role("dialog")
+    other = url.replace("127.0.0.1", "localhost")
+    nav.get_by_role("link", name="Models").click()
+    expect(page.get_by_role("heading", name="Models", exact=True)).to_be_visible()
+    page.get_by_role("button", name=PUBLIC_MODEL, exact=True).click()
+    dialog.get_by_role("button", name="Edit", exact=True).click()
+    dialog.get_by_label("Full upstream endpoint").fill(other + "/v1/messages")
+    model_requires_key = dialog.get_by_label("Upstream API key").evaluate("input => input.required")
+    dialog.get_by_role("button", name="Cancel").click()
+    page.get_by_role("link", name="Providers", exact=True).click()
+    page.get_by_role("button", name="OpenRouter", exact=True).click()
+    dialog.get_by_role("button", name="Edit", exact=True).click()
+    dialog.get_by_role("combobox", name="Provider", exact=True).select_option("anthropic")
+    provider_requires_key = dialog.get_by_label("Upstream API key").evaluate("input => input.required")
+    dialog.get_by_role("button", name="Cancel").click()
+    names = ["read,write", " exact\ntool "]
+    request(listen, "POST", "/console/api/v1/mcps", {"id": "literal-tools", "url": url + "/tools",
+            "api_key": UPSTREAM, "allowed_tools": names}, expect=201)
+    nav.get_by_role("link", name="MCP", exact=True).click()
+    page.get_by_role("button", name="literal-tools").click()
+    dialog.get_by_role("button", name="Edit", exact=True).click()
+    dialog.get_by_label("Upstream URL").fill(other + "/no-token")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_have_count(0)
+    changed = request(listen, "GET", "/console/api/v1/mcps/literal-tools")
+    assert model_requires_key and provider_requires_key
+    assert changed["has_api_key"] is False
+    assert changed["allowed_tools"] == names
+    nav.get_by_role("link", name="Logs").click()
+
+
 def exercise(directory, upstream, browser):
     listen = port()
     origin = f"http://127.0.0.1:{listen}"
-    api = "/console/api/v1/"
     with process(directory, "console", "--database", str(directory / "console.db"),
                  "--listen", f"127.0.0.1:{listen}") as child:
         wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
@@ -96,8 +175,7 @@ def exercise(directory, upstream, browser):
         expect(page.get_by_text(origin + "/v1", exact=True)).to_be_visible()
         url = f"http://127.0.0.1:{upstream.server_port}"
         key = configure_llm(page, listen, url)
-        request(listen, "POST", api + "mcps", {"id": "files", "url": url + "/tools",
-                "api_key": UPSTREAM, "allowed_tools": ["broken"]}, expect=201)
+        configure_mcp(page, listen, key, url)
         request(listen, "POST", "/v1/chat/completions", {"model": PUBLIC_MODEL,
                 "messages": [{"role": "user", "content": "private-usage-fixture"}]}, key=key)
         mcp(listen, key, "tools/call", "broken")
@@ -111,12 +189,12 @@ def exercise(directory, upstream, browser):
         expect(detail.get_by_text("6", exact=True)).to_be_visible()
         page.keyboard.press("Escape")
         page.get_by_role("link", name="View logs").click()
-        page.get_by_role("link", name="MCP", exact=True).click()
+        page.get_by_role("navigation", name="Type").get_by_role("link", name="MCP", exact=True).click()
         expect(page).to_have_url(origin + "/console/logs?kind=mcp")
         page.reload()
         expect(page.get_by_role("columnheader", name="Method", exact=True)).to_be_visible()
         expect(page.get_by_text(PUBLIC_MODEL, exact=True)).to_have_count(0)
-        page.get_by_role("button", name="files", exact=True).click()
+        page.get_by_role("row").filter(has_text="broken").get_by_role("button", name="files", exact=True).click()
         expect(detail).to_contain_text("Tool error")
         expect(detail.get_by_text("200", exact=True)).to_be_visible()
         expect(detail.get_by_text("broken", exact=True)).to_be_visible()
@@ -148,6 +226,7 @@ def exercise(directory, upstream, browser):
         page.get_by_role("button", name="Retry", exact=True).click()
         expect(rows.first).to_be_visible()
         manage_client_keys(page, listen)
+        verify_destination_edits(page, listen, url)
         page.get_by_role("button", name="中文", exact=True).click()
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("heading", name="请求日志")).to_be_visible()
@@ -163,6 +242,37 @@ def exercise(directory, upstream, browser):
         page.close()
 
 
+def verify_retention(directory, browser):
+    # Only this test owns the stopped gateway's database. Give one request a known age.
+    database = directory / "console.db"
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute("INSERT INTO logs(kind, timestamp_ms, duration_ms, status, outcome, model) "
+                   "VALUES ('llm', ?, 1, 200, 'complete', 'aged-ui-request')",
+                   (int((time.time() - 2 * 86400) * 1000),))
+    listen = port()
+    origin = f"http://127.0.0.1:{listen}"
+    with process(directory, "retention", "--database", str(database), "--listen", f"127.0.0.1:{listen}") as child:
+        wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+        page = browser.new_page()
+        page.goto(origin + "/console/logs")
+        expect(page.get_by_role("button", name="aged-ui-request")).to_be_visible()
+        before = request(listen, "GET", "/console/api/v1/logs/summary")["requests"]
+        page.get_by_role("link", name="Settings", exact=True).click()
+        page.reload()
+        days = page.get_by_label("Retention (days)")
+        expect(days).to_have_value("7")
+        days.fill("1")
+        page.get_by_role("button", name="Save changes").click()
+        expect(page.get_by_role("status")).to_have_text("Changes saved")
+        page.get_by_role("link", name="Overview", exact=True).click()
+        expect(page.get_by_text("Last 1 day", exact=True)).to_be_visible()
+        expect(page.locator(".stats div").filter(has=page.get_by_text("Requests", exact=True)).locator("dd")).to_have_text(str(before - 1))
+        page.get_by_role("link", name="View logs").click()
+        expect(page.locator("tbody tr").first).to_be_visible()
+        expect(page.get_by_role("button", name="aged-ui-request")).to_have_count(0)
+        page.close()
+
+
 def main():
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="openlynx-console-")))
@@ -173,6 +283,7 @@ def main():
         browser = playwright.chromium.launch()
         stack.callback(browser.close)
         exercise(directory, upstream, browser)
+        verify_retention(directory, browser)
     print("OpenLynx browser console smoke passed")
 
 

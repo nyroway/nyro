@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, FileText, Grid2X2, House, KeyRound, Menu, RefreshCw, Search, Server } from "lucide-react";
+import { ChevronRight, FileText, Grid2X2, House, KeyRound, Menu, Plug, RefreshCw, Search, Server, Settings2 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import logo from "../assets/logos/NYRO-logo.png";
 import { resolveInitialLocale, type Locale } from "../lib/messages";
 import { copy } from "./copy";
 import { Overview } from "./overview";
 import { Logs } from "./request-logs";
-import { Resources } from "./resources";
+import { KeySecret, Resources } from "./resources";
+import type { IssuedKey, ResourceKind } from "./api";
+import { Settings } from "./settings";
 import "./console.css";
+
+const resourcePages: [string, ResourceKind][] = [
+  ["models", "models"], ["models/providers", "providers"], ["mcps", "mcps"], ["keys", "keys"],
+];
 
 function initialLocale(): Locale {
   try { return resolveInitialLocale(localStorage.getItem("openlynx.locale")); }
@@ -18,6 +24,7 @@ function initialLocale(): Locale {
 export function Console() {
   const [locale, setLocale] = useState(initialLocale);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [issuedKeys, setIssuedKeys] = useState<IssuedKey[]>([]);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const navigate = useNavigate();
@@ -25,7 +32,8 @@ export function Console() {
   const client = useQueryClient();
   const fetching = useIsFetching({ queryKey: ["console"] });
   const c = copy[locale];
-  const titles: Record<string, string> = { "/models": c.models, "/models/providers": c.providers, "/keys": c.keys, "/logs": c.logs };
+  const titles: Record<string, string> = { "/models": c.models, "/models/providers": c.providers, "/mcps": "MCP",
+    "/keys": c.keys, "/logs": c.logs, "/settings": c.settings };
   const title = titles[location.pathname] ?? c.overview;
   useEffect(() => {
     document.title = title + " · OpenLynx";
@@ -66,8 +74,10 @@ export function Console() {
     <nav aria-label={c.menu}><div className="nav-label">{c.workspace}</div><NavLink to="/" end onClick={() => setMenuOpen(false)}><House />{c.overview}</NavLink>
       <div className="nav-label section">{c.gatewayGroup}</div>
       <NavLink to="/models" onClick={() => setMenuOpen(false)}><Grid2X2 />{c.models}</NavLink>
+      <NavLink to="/mcps" onClick={() => setMenuOpen(false)}><Plug />MCP</NavLink>
       <NavLink to="/keys" onClick={() => setMenuOpen(false)}><KeyRound />{c.keys}</NavLink>
-      <div className="nav-label section">{c.system}</div><NavLink to="/logs" onClick={() => setMenuOpen(false)}><FileText />{c.logs}</NavLink></nav>
+      <div className="nav-label section">{c.system}</div><NavLink to="/logs" onClick={() => setMenuOpen(false)}><FileText />{c.logs}</NavLink>
+      <NavLink to="/settings" onClick={() => setMenuOpen(false)}><Settings2 />{c.settings}</NavLink></nav>
     <div className="rail-foot"><div className="identity"><span><Server /></span><div><strong>{c.gateway}</strong><small>{c.personal}</small></div></div>
       <div role="group" aria-label={c.locale} className="language">{(["en-US", "zh-CN"] as const).map(value =>
         <button key={value} lang={value} aria-pressed={locale === value} onClick={() => setLocale(value)}>{value === "en-US" ? "EN" : "中文"}</button>)}</div></div></>;
@@ -81,9 +91,11 @@ export function Console() {
         <button className="button primary" disabled={fetching > 0} onClick={() => void client.invalidateQueries({ queryKey: ["console"] })}>
           <RefreshCw />{c.refresh}</button></div></header>
       <main key={location.pathname}><Routes><Route index element={<Overview c={c} locale={locale} />} />
-        <Route path="models" element={<Resources kind="models" c={c} />} />
-        <Route path="models/providers" element={<Resources kind="providers" c={c} />} />
-        <Route path="keys" element={<Resources kind="keys" c={c} />} />
-        <Route path="logs" element={<Logs c={c} locale={locale} />} /></Routes></main>
-      <footer><span><Server />SQLite</span><span>{c.access}</span></footer></div></div>;
+        {resourcePages.map(([path, kind]) => <Route key={path} path={path}
+          element={<Resources kind={kind} c={c} onIssued={key => setIssuedKeys(keys => [...keys, key])} />} />)}
+        <Route path="logs" element={<Logs c={c} locale={locale} />} />
+        <Route path="settings" element={<Settings c={c} />} /></Routes></main>
+      <footer><span><Server />SQLite</span><span>{c.access}</span></footer></div>
+    {issuedKeys[0] && <KeySecret key={issuedKeys[0].id} issued={issuedKeys[0]} c={c} close={() => setIssuedKeys(keys => keys.slice(1))} />}
+  </div>;
 }

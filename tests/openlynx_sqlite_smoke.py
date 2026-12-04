@@ -43,7 +43,8 @@ def check_console(listen):
         assert url.startswith("/console/assets/")
         code, mime, content = request_http(listen, "GET", url)
         assert code == 200 and content and ("javascript" in mime if url in assets.scripts else "text/css" in mime)
-    assert request_http(listen, "GET", "/console/logs?kind=mcp") == (200, "text/html; charset=utf-8", page)
+    for subpage in ("models", "models/providers", "mcps", "keys", "logs?kind=mcp", "settings"):
+        assert request_http(listen, "GET", "/console/" + subpage) == (200, "text/html; charset=utf-8", page)
     for path in ("/console/assets/missing.js", "/console/unknown"):
         assert request_http(listen, "GET", path)[0] == 404
     for path in ("/console/", "/console/logs", assets.scripts[0]):

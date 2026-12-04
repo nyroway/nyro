@@ -77,7 +77,7 @@ flowchart TD
 | `openlynx serve --admin-token-file …` 并指定 `--database …` 或 `--postgres-url-file …` | 资源控制面，SQLite/Postgres 保存资源 |
 | 在上述资源控制面命令中添加 `--enable-proxy` | 启动内嵌数据面，通过 memory 同步配置 |
 
-个人网关的三种模式共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认监听 `127.0.0.1:19530`。SQLite 可用空模型列表启动，通过 `/console/api/v1/` 在线配置资源。根二进制嵌入 `webui-new/` 构建的个人控制台，在 `/console/` 提供概览和只读日志，与管理 API 共用本机访问检查。YAML 和单模型模式在启动时读取配置，控制台路径返回 404。
+个人网关的三种模式共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认监听 `127.0.0.1:19530`。SQLite 可用空模型列表启动，通过 `/console/api/v1/` 在线配置资源。根二进制嵌入 `webui-new/` 构建的个人控制台，在 `/console/` 提供概览、模型、MCP、密钥、日志和设置，与管理 API 共用本机访问检查。模型页从 `nyro-provider` 的离线目录读取内置厂商和模型建议。YAML 和单模型模式在启动时读取配置，控制台路径返回 404。
 
 `upstreams` 是连接和选择池，`models` 与 `mcps` 是公开业务资源，`consumers` 是调用身份。LLM 模型 ID 是请求中的逻辑模型名；MCP ID 决定 `/mcp/{id}`。显示 `name` 与公开 ID 分离。上游目标模型名属于 target。出站认证与 Consumer 凭证分离。
 

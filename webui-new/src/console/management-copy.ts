@@ -1,4 +1,14 @@
 const en = {
+  mcpServers: "MCP servers", mcpIntro: "Connect servers and choose which tools your clients can call.",
+  addServer: "Add server", serverId: "Server ID", upstreamUrl: "Upstream URL", allowedTools: "Allowed tools",
+  toolName: "Tool name {n}", addTool: "Add tool", removeTool: "Remove tool {n}",
+  transport: "Transport", token: "Upstream token",
+  newDestinationKey: "Enter the API key for the new destination.",
+  newDestinationToken: "Enter a token for the new server, or leave blank to connect without one.",
+  optionalToken: "Optional bearer token for the upstream server.", removeToken: "Remove saved token", noToken: "None",
+  settings: "Settings", retentionTitle: "Request history", retentionDays: "Retention (days)",
+  retentionHint: "Saving removes requests older than this window.", saveChanges: "Save changes", saved: "Changes saved",
+  oneDay: "Last 1 day",
   gatewayGroup: "Gateway", providers: "Providers", provider: "Provider", modelViews: "Model views",
   modelsIntro: "Configure the model names your clients can call.", providersIntro: "Manage credentials for built-in providers.",
   keysIntro: "Client keys grant access to this gateway’s models and MCP servers.",
@@ -20,6 +30,16 @@ const en = {
 };
 
 const zh: typeof en = {
+  mcpServers: "MCP 服务", mcpIntro: "连接服务并选择允许客户端调用的工具。",
+  addServer: "添加服务", serverId: "服务 ID", upstreamUrl: "上游地址", allowedTools: "允许的工具",
+  toolName: "工具名 {n}", addTool: "添加工具", removeTool: "移除工具 {n}",
+  transport: "传输方式", token: "上游令牌",
+  newDestinationKey: "请填写新目标的 API 密钥。",
+  newDestinationToken: "请填写新服务的令牌，留空将直接连接。",
+  optionalToken: "可选，连接上游服务时使用的 Bearer 令牌。", removeToken: "移除已保存的令牌", noToken: "无",
+  settings: "设置", retentionTitle: "请求历史", retentionDays: "保留天数",
+  retentionHint: "保存时会清理超过保留天数的请求记录。", saveChanges: "保存更改", saved: "已保存更改",
+  oneDay: "近 1 天",
   gatewayGroup: "网关", providers: "厂商", provider: "厂商", modelViews: "模型视图",
   modelsIntro: "配置客户端可以调用的模型名称。", providersIntro: "管理内置厂商的上游凭证。",
   keysIntro: "客户端使用密钥访问网关中的模型和 MCP 服务。",

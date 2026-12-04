@@ -6,9 +6,13 @@
 
 Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gateway and local JSON management API share `127.0.0.1:19530`. Use `--database PATH` to choose a different SQLite file and `--listen HOST:PORT` to change the listener. A new database starts with an empty model list and a generated client key.
 
-Open `http://127.0.0.1:19530/console/` in a local browser. Overview shows the LLM base URL, configured MCP endpoints, usage in the retention window and recent requests. Logs filters requests by workload and loads older records on demand. Select a row to inspect reported token counts or the MCP method and tool result. An em dash means the value is unavailable. Use the management API to edit resources and settings.
+Open `http://127.0.0.1:19530/console/` in a local browser. **Overview** shows the LLM base URL, configured MCP endpoints, usage in the retention window and recent requests. **Logs** filters requests by workload and loads older records on demand. Select a row to inspect reported token counts or the MCP method and tool result. An em dash means the value is unavailable.
 
 Open **Models → Providers** to configure a built-in provider, then add a model under **Models**. For a custom model, enter its configuration ID, full upstream endpoint and API key directly. Clients use the model name shown in the list. Under **Keys**, choose **Claim default key** while the process that created the database is running, or create a new key. Save the displayed secret for your client.
+
+Under **MCP**, add the upstream URL and the exact tool names clients may call. Add a bearer token if the upstream needs one. Copy the service endpoint from **Overview** and use it with the same client key. **Settings** controls the log retention period in days. Shortening it removes older records and updates the totals.
+
+When editing a resource in the console, leave its credential blank to keep it for the same destination. Selecting another provider or changing a custom model’s URL origin requires its API key. Changing an MCP server’s URL origin leaves it unauthenticated unless you enter a token for that server.
 
 You can also claim the default key from a second terminal.
 

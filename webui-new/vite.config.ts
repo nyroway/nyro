@@ -18,6 +18,7 @@ export default defineConfig({
     host: "127.0.0.1",
     proxy: {
       "/console/api/v1": { target: devGateway },
+      "^/(v1|v1beta|mcp)(/|$)": { target: devGateway },
     },
   },
 });
