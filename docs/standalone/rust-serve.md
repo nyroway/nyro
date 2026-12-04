@@ -8,7 +8,9 @@ Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gatewa
 
 Open `http://127.0.0.1:19530/console/` in a local browser. Overview shows the LLM base URL, configured MCP endpoints, usage in the retention window and recent requests. Logs filters requests by workload and loads older records on demand. Select a row to inspect reported token counts or the MCP method and tool result. An em dash means the value is unavailable. Use the management API to edit resources and settings.
 
-From a second terminal, claim the default client key while the process that created the database is running.
+Open **Models → Providers** to configure a built-in provider, then add a model under **Models**. For a custom model, enter its configuration ID, full upstream endpoint and API key directly. Clients use the model name shown in the list. Under **Keys**, choose **Claim default key** while the process that created the database is running, or create a new key. Save the displayed secret for your client.
+
+You can also claim the default key from a second terminal.
 
 ```sh
 curl -sS -X POST http://127.0.0.1:19530/console/api/v1/bootstrap-key
@@ -36,6 +38,8 @@ Clients can now use `my-chat` with the generated client key. The management API 
 A reverse proxy on loopback also appears local to the gateway. Forward only the gateway paths your clients need, such as `/v1/`, `/v1beta/`, or `/mcp/`, and keep `/console/` local.
 
 ### Managing resources
+
+`GET /console/api/v1/provider-catalog` lists built-in provider IDs, display names and suggested model names from the offline catalog. You may enter other model names. `GET /console/api/v1/bootstrap-key` returns the ID of the claimable key, or `null` in the `id` field. To rotate a client key, send `{"id":"desktop","rotate":true}` to `PUT /console/api/v1/keys/desktop` and save the replacement secret from the response. The old secret stops working immediately.
 
 Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and `keys`.
 

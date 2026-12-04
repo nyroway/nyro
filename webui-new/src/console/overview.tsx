@@ -44,9 +44,9 @@ export function Overview({ c, locale }: { c: Copy; locale: Locale }) {
     </section>
     {resources.isError ? <QueryError error={resources.error} retry={() => void resources.refetch()} c={c} /> :
       resources.data && <div className="shortcuts">
-        <span><Grid2X2 />{c.models}<small>{count(resources.data.models, locale)}</small></span>
+        <Link to="/models"><Grid2X2 />{c.models}<small>{count(resources.data.models, locale)}</small></Link>
         <span><Plug />MCP<small>{count(servers.length, locale)}</small></span>
-        <span><KeyRound />{c.keys}<small>{count(resources.data.keys, locale)}</small></span>
+        <Link to="/keys"><KeyRound />{c.keys}<small>{count(resources.data.keys, locale)}</small></Link>
       </div>}
     <section className="activity">
       <div className="section-heading"><h2>{c.activity}</h2>

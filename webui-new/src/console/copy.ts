@@ -1,6 +1,8 @@
 import type { Locale } from "../lib/messages";
+import { management } from "./management-copy";
 
 const en = {
+  ...management["en-US"],
   overview: "Overview", logs: "Logs", workspace: "Workspace", system: "System",
   gateway: "Local gateway", personal: "Personal workspace", refresh: "Refresh", menu: "Navigation",
   title: "Connect to OpenLynx", intro: "Use the endpoint and a client key in your app.",
@@ -26,6 +28,7 @@ const en = {
 
 export type Copy = typeof en;
 const zh: Copy = {
+  ...management["zh-CN"],
   overview: "概览", logs: "日志", workspace: "工作区", system: "系统",
   gateway: "本地网关", personal: "个人工作区", refresh: "刷新", menu: "导航",
   title: "连接到 OpenLynx", intro: "将端点和密钥填入你的客户端。",

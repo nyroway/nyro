@@ -25,17 +25,60 @@ interface Summary {
   total_tokens: number | null;
 }
 
-interface Resource { id: string }
+export type ResourceKind = "models" | "providers" | "keys";
+export interface Resource {
+  id: string;
+  api_base?: string | null;
+  has_api_key?: boolean;
+  has_url_query?: boolean;
+}
+export interface CatalogProvider { id: string; name: string; models: string[] }
+export interface IssuedKey { id: string; key: string }
 
-async function read<T>(path: string, signal: AbortSignal): Promise<T> {
+async function send(path: string, init: RequestInit) {
   const response = await fetch("/console/api/v1/" + path, {
-    signal, headers: { Accept: "application/json" }, cache: "no-store",
+    ...init, headers: { Accept: "application/json", ...(init.body ? { "Content-Type": "application/json" } : {}) }, cache: "no-store",
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new Error(body?.error?.message ?? body?.error?.code ?? ("HTTP " + response.status));
   }
-  return response.json();
+  return response;
+}
+
+async function api<T>(path: string, init: RequestInit): Promise<T> {
+  return (await send(path, init)).json();
+}
+
+function read<T>(path: string, signal: AbortSignal) {
+  return api<T>(path, { signal });
+}
+
+export function listResources(kind: ResourceKind, signal: AbortSignal) {
+  return read<Resource[]>(kind, signal);
+}
+
+export function getCatalog(signal: AbortSignal) {
+  return read<CatalogProvider[]>("provider-catalog", signal);
+}
+
+export function getClaimStatus(signal: AbortSignal) {
+  return read<{ id: string | null }>("bootstrap-key", signal);
+}
+
+export function claimKey() {
+  return api<IssuedKey>("bootstrap-key", { method: "POST" });
+}
+
+export function saveResource(kind: ResourceKind, previous: string | undefined, body: object) {
+  const path = previous === undefined ? kind : kind + "/" + encodeURIComponent(previous);
+  return api<Resource & { key?: string }>(path, {
+    method: previous === undefined ? "POST" : "PUT", body: JSON.stringify(body),
+  });
+}
+
+export async function deleteResource(kind: ResourceKind, id: string) {
+  await send(kind + "/" + encodeURIComponent(id), { method: "DELETE" });
 }
 
 export async function getResources(signal: AbortSignal) {

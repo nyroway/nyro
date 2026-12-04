@@ -15,6 +15,7 @@ nyro-sync = { path = "crates/nyro-sync" }
 nyro-control = { path = "crates/nyro-control" }
 nyro-kernel = { path = "crates/nyro-kernel" }
 nyro-config = { path = "crates/nyro-config" }
+nyro-provider = { path = "crates/nyro-provider" }
 nyro-llm = { path = "crates/nyro-llm" }
 nyro-mcp = { path = "crates/nyro-mcp" }
 nyro-authn = { path = "crates/nyro-authn" }

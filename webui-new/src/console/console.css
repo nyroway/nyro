@@ -15,7 +15,7 @@ svg { width: 16px; height: 16px; flex-shrink: 0; stroke-width: 1.6; }
 .app { display: grid; grid-template-columns: 228px minmax(0, 1fr); height: 100dvh; }
 aside { display: flex; flex-direction: column; min-height: 0; background: var(--chrome); border-right: 1px solid var(--line); }
 .brand, .identity, .identity > span, .breadcrumb, .topbar, .actions, .search-button, .button, .quiet,
-.icon-button, .connection-head, .connection-foot, .connection-foot > span, .shortcuts, .shortcuts > span,
+.icon-button, .connection-head, .connection-foot, .connection-foot > span, .shortcuts, .shortcuts > *,
 .section-heading, .toolbar, .target, .outcome, footer, footer span, .drawer header { display: flex; align-items: center; }
 .brand { padding: 0 18px; gap: 7px; height: 56px; border-bottom: 1px solid var(--line); }
 .brand img { width: 25px; height: 25px; object-fit: contain; }
@@ -70,7 +70,8 @@ footer span { gap: 6px; } footer svg { width: 12px; height: 12px; }
 .connection-foot > span { gap: 6px; color: var(--muted); font-size: 11px; }
 .copy-button { min-height: 27px; font-size: 11px; background: #ededf0; border-color: transparent; }
 .shortcuts { justify-content: center; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
-.shortcuts > span { gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; }
+.shortcuts > * { gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; }
+.shortcuts a:hover { background: var(--chrome); }
 .shortcuts small { color: var(--muted); font-size: 10px; }
 .shortcuts svg, .plate.llm { color: #7487a8; }
 .shortcuts > :nth-child(2) svg, .plate.mcp { color: #8d7ca7; }
@@ -130,6 +131,29 @@ tbody tr:hover, tbody tr:focus-within { background: #f8f8fa; }
 .drawer-body dl div { display: grid; grid-template-columns: minmax(90px, 35%) minmax(0, 1fr); gap: 9px; border-bottom: 1px solid #f0f0f3; padding: 9px 0; font-size: 12px; }
 .drawer-body dt { color: var(--muted); }
 .drawer-body dd { overflow-wrap: anywhere; }
+.resource-heading, .form-actions, .resource-tabs { display: flex; align-items: center; gap: 9px; }
+.resource-heading { justify-content: space-between; align-items: flex-start; }
+.resource-heading .button { flex: none; }
+.resource-tabs { border-bottom: 1px solid var(--line); margin: -6px 0 15px; gap: 18px; }
+.resource-tabs a { padding: 6px 2px 8px; border-bottom: 2px solid transparent; color: var(--muted); }
+.resource-tabs a[aria-current=page] { border-color: #797982; color: var(--ink); }
+.plate.models { color: #7487a8; }
+.plate.providers { color: #677f76; background: #edf3ef; }
+.plate.keys { color: #91785d; background: #f5f1eb; }
+.resource-fields { display: grid; gap: 16px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.resource-fields label { display: grid; gap: 6px; font-size: 12px; }
+.resource-fields input:not([type=checkbox]), .resource-fields select, .resource-fields textarea {
+  box-sizing: border-box; min-height: 34px; width: 100%; min-width: 0; padding: 6px 9px;
+  border: 1px solid #d9d9df; border-radius: 5px; color: var(--ink); background: white; font: inherit;
+}
+.resource-fields small { display: block; margin-top: 5px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.resource-fields .checkbox { display: flex; align-items: center; gap: 7px; }
+.resource-fields .checkbox input { margin: 0; }
+.form-actions { flex-wrap: wrap; margin-top: 16px; }
+.resource-fields .form-actions { margin-top: 0; }
+.button.danger, .drawer-body .form-error, .form-error { color: #963e36; }
+.form-error { margin: 9px 0; overflow-wrap: anywhere; }
+.key-secret { display: block; margin: 15px 0; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--chrome); font: 13px/1.5 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; }
 @media (max-width: 1000px) {
   .app { grid-template-columns: 188px minmax(0,1fr); }
   .home { padding-inline: 28px; }

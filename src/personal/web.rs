@@ -15,6 +15,9 @@ pub(super) fn routes() -> Router {
     Router::new()
         .route("/", get(index))
         .route("/logs", get(index))
+        .route("/models", get(index))
+        .route("/models/providers", get(index))
+        .route("/keys", get(index))
         .route("/assets/*name", get(asset))
 }
 

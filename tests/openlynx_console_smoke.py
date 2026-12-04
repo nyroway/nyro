@@ -12,6 +12,73 @@ from openlynx_sqlite_smoke import LocalUpstream, MODEL, PUBLIC_MODEL, VENDOR_KEY
 from rust_resource_smoke import port, process
 
 
+def manage_client_keys(page, listen):
+    nav = page.get_by_role("navigation", name="Navigation")
+    dialog = page.get_by_role("dialog")
+    nav.get_by_role("link", name="Keys").click()
+    page.get_by_role("button", name="Create key").click()
+    dialog.get_by_label("Key ID").fill("editor")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    editor_key = dialog.get_by_label("Client key", exact=True).inner_text()
+    dialog.get_by_role("button", name="Done").click()
+    request(listen, "GET", "/v1/models", key=editor_key)
+    page.get_by_role("button", name="editor", exact=True).click()
+    dialog.get_by_role("button", name="Rotate key").click()
+    dialog.get_by_role("button", name="Rotate key").click()
+    replacement = dialog.get_by_label("Client key", exact=True).inner_text()
+    dialog.get_by_role("button", name="Done").click()
+    assert replacement != editor_key
+    request(listen, "GET", "/v1/models", key=editor_key, expect=401)
+    request(listen, "GET", "/v1/models", key=replacement)
+    page.get_by_role("button", name="editor", exact=True).click()
+    dialog.get_by_role("button", name="Delete").click()
+    dialog.get_by_role("button", name="Delete").click()
+    expect(page.get_by_role("button", name="editor", exact=True)).to_have_count(0)
+    request(listen, "GET", "/v1/models", key=replacement, expect=401)
+    nav.get_by_role("link", name="Logs").click()
+
+
+def configure_llm(page, listen, url):
+    nav = page.get_by_role("navigation", name="Navigation")
+    dialog = page.get_by_role("dialog")
+    nav.get_by_role("link", name="Keys").click()
+    # Loading the list or the claim status must never consume the one-time key.
+    page.reload()
+    page.get_by_role("button", name="Claim default key").click()
+    key = dialog.get_by_label("Client key", exact=True).inner_text()
+    assert key
+    dialog.get_by_role("button", name="Done").click()
+    expect(page.get_by_role("button", name="Claim default key")).to_have_count(0)
+    nav.get_by_role("link", name="Models").click()
+    page.get_by_role("link", name="Providers", exact=True).click()
+    page.get_by_role("button", name="Add provider").click()
+    dialog.get_by_role("combobox", name="Provider", exact=True).select_option("openrouter")
+    dialog.get_by_label("Upstream API key").fill("fixture-provider-key")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("button", name="OpenRouter", exact=True)).to_be_visible()
+    nav.get_by_role("link", name="Models").click()
+    page.get_by_role("button", name="Add model").click()
+    dialog.get_by_label("Configuration ID").fill("openrouter/example/unlisted")
+    expect(dialog.get_by_label("Full upstream endpoint")).to_have_count(0)
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("button", name="example/unlisted", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Add model").click()
+    dialog.get_by_label("Configuration ID").fill(MODEL)
+    dialog.get_by_label("Full upstream endpoint").fill(url + "/v1/chat/completions?fixture=secret")
+    dialog.get_by_label("Upstream API key").fill(VENDOR_KEY)
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    page.get_by_role("button", name=PUBLIC_MODEL, exact=True).click()
+    dialog.get_by_role("button", name="Edit", exact=True).click()
+    expect(dialog.get_by_label("Full upstream endpoint")).to_have_value(url + "/v1/chat/completions")
+    expect(dialog.get_by_label("Upstream API key")).to_have_value("")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(dialog).to_have_count(0)
+    saved = next(row for row in request(listen, "GET", "/console/api/v1/models") if row["id"] == MODEL)
+    assert saved["has_url_query"] and saved["has_api_key"]
+    nav.get_by_role("link", name="Overview").click()
+    return key
+
+
 def exercise(directory, upstream, browser):
     listen = port()
     origin = f"http://127.0.0.1:{listen}"
@@ -27,11 +94,8 @@ def exercise(directory, upstream, browser):
         expect(page.get_by_text("No requests yet")).to_be_visible()
         expect(page.locator(".stats div").filter(has_text="Reported tokens").locator("dd")).to_have_text("—")
         expect(page.get_by_text(origin + "/v1", exact=True)).to_be_visible()
-        # Visiting the page must leave the one-time plaintext available to its owner.
-        key = request(listen, "POST", api + "bootstrap-key")["key"]
         url = f"http://127.0.0.1:{upstream.server_port}"
-        request(listen, "POST", api + "models", {"id": MODEL, "api_base": url + "/v1/chat/completions",
-                "api_key": VENDOR_KEY}, expect=201)
+        key = configure_llm(page, listen, url)
         request(listen, "POST", api + "mcps", {"id": "files", "url": url + "/tools",
                 "api_key": UPSTREAM, "allowed_tools": ["broken"]}, expect=201)
         request(listen, "POST", "/v1/chat/completions", {"model": PUBLIC_MODEL,
@@ -83,6 +147,7 @@ def exercise(directory, upstream, browser):
         page.unroute(failed_read)
         page.get_by_role("button", name="Retry", exact=True).click()
         expect(rows.first).to_be_visible()
+        manage_client_keys(page, listen)
         page.get_by_role("button", name="中文", exact=True).click()
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("heading", name="请求日志")).to_be_visible()

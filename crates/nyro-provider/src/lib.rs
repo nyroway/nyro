@@ -102,13 +102,8 @@ const OPENROUTER: Provider = Provider {
     auth: Auth::Bearer,
 };
 
+pub const PROVIDERS: &[&Provider] = &[&ANTHROPIC, &DEEPSEEK, &GOOGLE, &OPENAI, &OPENROUTER];
+
 pub fn find(id: &str) -> Option<&'static Provider> {
-    match id {
-        "deepseek" => Some(&DEEPSEEK),
-        "openai" => Some(&OPENAI),
-        "anthropic" => Some(&ANTHROPIC),
-        "google" => Some(&GOOGLE),
-        "openrouter" => Some(&OPENROUTER),
-        _ => None,
-    }
+    PROVIDERS.iter().copied().find(|provider| provider.id == id)
 }

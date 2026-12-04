@@ -1,0 +1,43 @@
+const en = {
+  gatewayGroup: "Gateway", providers: "Providers", provider: "Provider", modelViews: "Model views",
+  modelsIntro: "Configure the model names your clients can call.", providersIntro: "Manage credentials for built-in providers.",
+  keysIntro: "Client keys grant access to this gateway’s models and MCP servers.",
+  addModel: "Add model", addProvider: "Add provider", addKey: "Create key",
+  edit: "Edit", save: "Save", remove: "Delete", cancel: "Cancel", done: "Done",
+  confirmDelete: "Delete this resource?", deleteNote: "New requests will use the updated configuration immediately.",
+  noResources: "No entries yet", noResults: "No matches", searchEntries: "Search this list",
+  publicName: "Client model", configId: "Configuration ID", configHint: "Use provider/model, openlynx/model, or a bare model name.",
+  source: "Source", custom: "Custom", builtin: "Built-in", upstreamEndpoint: "Full upstream endpoint",
+  endpointHint: "Include the API path, such as /v1/messages.", upstreamKey: "Upstream API key",
+  keepKey: "Leave blank to keep the saved key.", configured: "Configured", inherited: "From provider",
+  querySaved: "Keep the saved URL query", queryHint: "The saved query is hidden. Clear the checkbox to remove it.",
+  availableModels: "Suggested models", noProviders: "Every built-in provider is already configured.",
+  keyId: "Key ID", clientKey: "Client key", keyAccess: "Access", modelMcpAccess: "Models and MCP",
+  claim: "Claim default key", rotate: "Rotate key", rotateTitle: "Rotate this key?",
+  rotateHint: "The current secret will stop working immediately. Save the replacement for your clients.",
+  saveKey: "Save your client key", keyOnce: "This secret is shown once. Store it before closing.",
+  copyKey: "Copy key", manualKey: "Select the key and copy it manually.", hidden: "Hidden",
+};
+
+const zh: typeof en = {
+  gatewayGroup: "网关", providers: "厂商", provider: "厂商", modelViews: "模型视图",
+  modelsIntro: "配置客户端可以调用的模型名称。", providersIntro: "管理内置厂商的上游凭证。",
+  keysIntro: "客户端使用密钥访问网关中的模型和 MCP 服务。",
+  addModel: "添加模型", addProvider: "添加厂商", addKey: "创建密钥",
+  edit: "编辑", save: "保存", remove: "删除", cancel: "取消", done: "完成",
+  confirmDelete: "删除这项资源？", deleteNote: "新请求会立即使用更新后的配置。",
+  noResources: "暂无记录", noResults: "没有匹配项", searchEntries: "搜索列表",
+  publicName: "客户端模型", configId: "配置 ID", configHint: "可填写 厂商/模型、openlynx/模型 或单独的模型名。",
+  source: "来源", custom: "自定义", builtin: "内置", upstreamEndpoint: "完整上游端点",
+  endpointHint: "包含 API 路径，例如 /v1/messages。", upstreamKey: "上游 API 密钥",
+  keepKey: "留空保留已保存的密钥。", configured: "已配置", inherited: "来自厂商配置",
+  querySaved: "保留已保存的 URL 查询参数", queryHint: "已保存的查询参数已隐藏。取消勾选即可移除。",
+  availableModels: "建议模型", noProviders: "所有内置厂商均已配置。",
+  keyId: "密钥 ID", clientKey: "客户端密钥", keyAccess: "访问范围", modelMcpAccess: "模型与 MCP",
+  claim: "领取默认密钥", rotate: "轮换密钥", rotateTitle: "轮换这把密钥？",
+  rotateHint: "当前密钥值将立即失效。请保存新密钥并更新客户端。",
+  saveKey: "保存客户端密钥", keyOnce: "密钥值仅展示一次，请在关闭前保存。",
+  copyKey: "复制密钥", manualKey: "请选中密钥并手动复制。", hidden: "已隐藏",
+};
+
+export const management = { "en-US": en, "zh-CN": zh };

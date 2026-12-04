@@ -177,6 +177,8 @@ fn edit_rows<T: Serialize + DeserializeOwned>(
 struct KeyInput {
     id: String,
     key: Option<String>,
+    #[serde(default)]
+    rotate: bool,
 }
 
 fn edit_key(
@@ -201,8 +203,15 @@ fn edit_key(
         ));
     }
     let input: KeyInput = serde_json::from_value(value).map_err(|_| {
-        Error::InvalidResource("Expected a client key with a string id and an optional string key.")
+        Error::InvalidResource(
+            "Expected a client key with id, an optional key and an optional rotate flag.",
+        )
     })?;
+    if input.rotate && (previous.is_none() || input.key.is_some()) {
+        return Err(Error::InvalidResource(
+            "To rotate, update an existing key and omit key.",
+        ));
+    }
     if previous_id != Some(input.id.as_str()) && state.keys.contains_key(&input.id) {
         return Err(Error::AlreadyExists);
     }
@@ -211,8 +220,8 @@ fn edit_key(
         (Some(key), _) => client_key_digest(&key).map_err(|_| {
             Error::InvalidResource("key must be nonempty printable ASCII without spaces.")
         })?,
-        (None, Some(digest)) => digest,
-        (None, None) => {
+        (None, Some(digest)) if !input.rotate => digest,
+        (None, _) => {
             let key = generate();
             let digest = client_key_digest(&key).map_err(|_| Error::Invalid)?;
             issued = Some(key);
@@ -294,6 +303,51 @@ mod tests {
             state.models[0].api_base.as_deref(),
             Some("https://another.example/v1/messages")
         );
+    }
+
+    #[test]
+    fn explicit_key_rotation_issues_a_new_secret_once() {
+        let mut state = StoredConfig::default();
+        edit(
+            &mut state,
+            Kind::Keys,
+            None,
+            Some(json!({"id":"editor","key":"old-key"})),
+            || unreachable!(),
+        )
+        .unwrap();
+        for (previous, input) in [
+            (None, json!({"id":"new","rotate":true})),
+            (
+                Some("editor"),
+                json!({"id":"editor","key":"ambiguous","rotate":true}),
+            ),
+        ] {
+            assert!(
+                edit(
+                    &mut state,
+                    Kind::Keys,
+                    previous,
+                    Some(input),
+                    || unreachable!()
+                )
+                .is_err()
+            );
+        }
+        let issued = edit(
+            &mut state,
+            Kind::Keys,
+            Some("editor"),
+            Some(json!({"id":"editor","rotate":true})),
+            || "new-key".into(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(issued["key"], "new-key");
+        let keys = state.compile().unwrap().keys;
+        assert!(keys.authenticate("old-key").is_err());
+        assert!(keys.authenticate("new-key").is_ok());
+        assert_eq!(list(&state, Kind::Keys), vec![json!({"id":"editor"})]);
     }
 
     #[test]

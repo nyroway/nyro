@@ -2964,6 +2964,7 @@ dependencies = [
  "nyro-limit",
  "nyro-llm",
  "nyro-mcp",
+ "nyro-provider",
  "nyro-sync",
  "rand 0.8.6",
  "rust-embed",

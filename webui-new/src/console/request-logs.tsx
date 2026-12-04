@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronRight, FileText, Grid2X2, Plug, Search, X } from "lucide-react";
+import { ChevronRight, FileText, Grid2X2, Plug, Search } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
 import { formatDuration } from "../lib/format";
 import type { Locale } from "../lib/messages";
 import { getLogs, type Filter, type RequestLog } from "./api";
 import { count, type Copy } from "./copy";
+import { Drawer } from "./drawer";
 
 interface Language { c: Copy; locale: Locale }
 
@@ -34,12 +35,6 @@ export function QueryError({ error, retry, c }: { error: Error; retry: () => voi
 }
 
 function Details({ log, c, locale, close }: Language & { log: RequestLog; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
-  }, []);
   const fields = [
     ["ID", "#" + log.id], [c.time, new Date(log.timestamp_ms).toLocaleString(locale)],
     [c.type, log.kind.toUpperCase()], [c.result, result(log, c)], [c.status, log.status || "—"],
@@ -50,16 +45,13 @@ function Details({ log, c, locale, close }: Language & { log: RequestLog; close:
       [c.total, count(log.total_tokens, locale)],
     ] : [[c.server, log.service], [c.method, log.method], [c.tool, log.tool]]),
   ];
-  return <dialog ref={ref} className="drawer" aria-labelledby="detail-title"
-    onCancel={event => { event.preventDefault(); close(); }}
-    onClick={event => { if (event.target === event.currentTarget && event.clientX < event.currentTarget.getBoundingClientRect().left) close(); }}>
-    <header><h2 id="detail-title">{c.details}</h2><button className="icon-button" onClick={close} aria-label={c.close}><X /></button></header>
-    <div className="drawer-body"><dl>{fields.map(([name, value]) =>
+  return <Drawer title={c.details} closeLabel={c.close} onClose={close}>
+    <dl>{fields.map(([name, value]) =>
       <div key={name}><dt>{name}</dt><dd>{value ?? "—"}</dd></div>)}</dl>
       {log.outcome === "tool_error" && log.status >= 200 && log.status < 300 && <p>{c.toolFailure}</p>}
       {log.usage_state === "missing" && <p>{c.missing}</p>}
       {log.usage_state === "partial" && <p>{c.partial}</p>}
-    </div></dialog>;
+  </Drawer>;
 }
 
 export function LogTable({ rows, kind, c, locale, searched = false }: Language & {
