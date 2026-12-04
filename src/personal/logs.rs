@@ -97,7 +97,7 @@ mod tests {
     #[tokio::test]
     async fn open_requests_do_not_hold_log_capacity_or_delay_new_requests() {
         let directory = tempfile::tempdir().unwrap();
-        let (store, _) = Store::open(&directory.path().join("history.db"), || "first-key".into())
+        let store = Store::open(&directory.path().join("history.db"), || "first-key".into())
             .await
             .unwrap();
         let db = Database::start(store).unwrap();

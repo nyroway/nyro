@@ -23,9 +23,8 @@ const en = {
   querySaved: "Keep the saved URL query", queryHint: "The saved query is hidden. Clear the checkbox to remove it.",
   availableModels: "Suggested models", noProviders: "Every built-in provider is already configured.",
   keyId: "Key ID", clientKey: "Client key", keyAccess: "Access", modelMcpAccess: "Models and MCP",
-  claim: "Claim default key", rotate: "Rotate key", rotateTitle: "Rotate this key?",
-  rotateHint: "The current secret will stop working immediately. Save the replacement for your clients.",
-  saveKey: "Save your client key", keyOnce: "This secret is shown once. Store it before closing.",
+  rotate: "Rotate key", rotateTitle: "Rotate this key?",
+  rotateHint: "The current key will stop working immediately. Copy the new key from the list to update your clients.",
   copyKey: "Copy key", manualKey: "Select the key and copy it manually.", hidden: "Hidden",
 };
 
@@ -54,9 +53,8 @@ const zh: typeof en = {
   querySaved: "保留已保存的 URL 查询参数", queryHint: "已保存的查询参数已隐藏。取消勾选即可移除。",
   availableModels: "建议模型", noProviders: "所有内置厂商均已配置。",
   keyId: "密钥 ID", clientKey: "客户端密钥", keyAccess: "访问范围", modelMcpAccess: "模型与 MCP",
-  claim: "领取默认密钥", rotate: "轮换密钥", rotateTitle: "轮换这把密钥？",
-  rotateHint: "当前密钥值将立即失效。请保存新密钥并更新客户端。",
-  saveKey: "保存客户端密钥", keyOnce: "密钥值仅展示一次，请在关闭前保存。",
+  rotate: "轮换密钥", rotateTitle: "轮换这把密钥？",
+  rotateHint: "当前密钥值将立即失效。请从列表复制新密钥并更新客户端。",
   copyKey: "复制密钥", manualKey: "请选中密钥并手动复制。", hidden: "已隐藏",
 };
 

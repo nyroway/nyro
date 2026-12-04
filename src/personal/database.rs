@@ -237,7 +237,7 @@ mod tests {
     async fn failed_record_surfaces_on_reads_and_shutdown_and_allows_settings_and_saves() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("gateway.db");
-        let (mut store, _) = Store::open(&path, || "key".into()).await.unwrap();
+        let mut store = Store::open(&path, || "key".into()).await.unwrap();
         let mut config = store.load().await.unwrap();
         let db = Database::start(store).unwrap();
         db.record(entry(-1));
@@ -249,13 +249,11 @@ mod tests {
         };
         assert_eq!(db.set_settings(policy).await.unwrap(), policy);
         assert_eq!(db.settings().await.unwrap(), policy);
-        config
-            .keys
-            .insert("second".into(), nyro_authn::key_digest("second-secret"));
+        config.keys.insert("second".into(), "second-secret".into());
         db.save(&config).await.unwrap();
         assert!(matches!(db.close().await, Err(Error::Storage)));
         assert!(matches!(db.close().await, Err(Error::Storage)));
-        let (mut store, _) = Store::open(&path, || unreachable!()).await.unwrap();
+        let mut store = Store::open(&path, || unreachable!()).await.unwrap();
         assert_eq!(store.load().await.unwrap().keys, config.keys);
         assert_eq!(store.log_summary(None).await.unwrap().requests, 1);
     }
@@ -264,7 +262,7 @@ mod tests {
     async fn burst_records_progress_with_the_gateway_executor_blocked_and_shutdown_drains() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("gateway.db");
-        let (store, _) = Store::open(&path, || "key".into()).await.unwrap();
+        let store = Store::open(&path, || "key".into()).await.unwrap();
         let db = Database::start(store).unwrap();
         for duration in 0..600 {
             db.record(entry(duration));
@@ -279,7 +277,7 @@ mod tests {
         let (first, second) = tokio::join!(db.close(), db.close());
         first.unwrap();
         second.unwrap();
-        let (mut store, _) = Store::open(&path, || unreachable!()).await.unwrap();
+        let mut store = Store::open(&path, || unreachable!()).await.unwrap();
         assert_eq!(store.log_summary(None).await.unwrap().requests, 900);
     }
 }

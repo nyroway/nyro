@@ -1,5 +1,5 @@
 use nyro_config::gateway::{
-    Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, client_key_digest,
+    Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, validate_client_key,
 };
 
 const CUSTOM: &str =
@@ -369,7 +369,7 @@ fn builtin_models_use_the_catalog_key_and_keep_workloads_independent() {
 
 fn stored_gateway() -> StoredConfig {
     StoredConfig {
-        keys: [("first".into(), nyro_authn::key_digest("client-key"))].into(),
+        keys: [("first".into(), "client-key".into())].into(),
         ..Default::default()
     }
 }
@@ -425,11 +425,10 @@ fn console_errors_explain_invalid_routes_without_echoing_keys_urls_or_model_name
 #[test]
 fn stored_ids_fit_in_console_item_paths() {
     let mut stored = stored_gateway();
-    let digest = nyro_authn::key_digest("client-key");
-    stored.keys = [("é".repeat(1024), digest)].into();
+    stored.keys = [("é".repeat(1024), "client-key".into())].into();
     assert!(stored.compile_for_console().is_ok());
     for id in ["", ".", "..", "bad\u{0085}id", &"é".repeat(1025)] {
-        stored.keys = [(id.into(), digest)].into();
+        stored.keys = [(id.into(), "client-key".into())].into();
         assert_console_error(&stored, "2048 bytes");
         assert!(stored.compile().is_err());
     }
@@ -475,16 +474,12 @@ fn stored_empty_gateway_requires_at_least_one_valid_key() {
     stored.keys.clear();
     assert!(stored.compile().is_err());
     assert_console_error(&stored, "at least one client key");
-    stored
-        .keys
-        .insert("  ".into(), nyro_authn::key_digest("client-key"));
+    stored.keys.insert("  ".into(), "client-key".into());
     assert!(stored.compile().is_err());
-    stored.keys = [("first".into(), nyro_authn::key_digest(""))].into();
+    stored.keys = [("first".into(), "".into())].into();
     assert!(stored.compile().is_err());
     stored = stored_gateway();
-    stored
-        .keys
-        .insert("second".into(), nyro_authn::key_digest("client-key"));
+    stored.keys.insert("second".into(), "client-key".into());
     assert!(stored.compile().is_err());
     assert_console_error(&stored, "duplicate client keys");
 }
@@ -535,12 +530,9 @@ fn stored_routes_use_literal_values_and_share_the_local_identity() {
 #[test]
 fn supplied_personal_keys_are_validated_before_hashing() {
     for invalid in ["", "key with spaces", "key\n", "clé"] {
-        assert!(client_key_digest(invalid).is_err());
+        assert!(validate_client_key(invalid).is_err());
     }
-    assert_eq!(
-        client_key_digest("env.CLIENT_KEY").unwrap(),
-        nyro_authn::key_digest("env.CLIENT_KEY"),
-    );
+    assert!(validate_client_key("env.CLIENT_KEY").is_ok());
 }
 
 #[test]
@@ -554,9 +546,7 @@ fn stored_size_limit_counts_the_entire_serialized_snapshot() {
     stored.providers[0].api_key = "x".repeat(MAX_CONFIG_BYTES - overhead);
     assert!(stored.check_size().is_ok());
     assert!(stored.compile().is_ok());
-    stored
-        .keys
-        .insert("additional".into(), nyro_authn::key_digest("another"));
+    stored.keys.insert("additional".into(), "another".into());
     assert!(stored.check_size().is_err());
     assert!(stored.compile().is_err());
     assert_console_error(&stored, "size limit");

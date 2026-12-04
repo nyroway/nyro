@@ -3033,7 +3033,6 @@ dependencies = [
 name = "nyro-control"
 version = "1.8.3"
 dependencies = [
- "nyro-authn",
  "nyro-config",
  "nyro-llm",
  "rustix",

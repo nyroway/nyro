@@ -4,9 +4,9 @@ The released legacy Server and desktop applications support **SQLite** (default)
 
 The experimental root binary uses `nyro-control` for two dedicated stores. A personal gateway opens SQLite by default. Supplying `--admin-token-file` with `--database` or `--postgres-url-file` selects the resource control database. The resource control plane has its own PostgreSQL DDL. [Gateway startup](../standalone/rust-serve.md) · [Resource control PostgreSQL schema](../../deploy/schema/control-postgres.sql)
 
-## Personal SQLite gateway, schema version 2
+## Personal SQLite gateway, schema version 3
 
-`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 2`, and verifies the identity, tables and indexes on reopen. For an older development database, select a fresh path with `--database`. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
+`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 3`, and verifies the identity, tables and indexes on reopen. For an older development database, select a fresh path with `--database`. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
 
 The four resource tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 
@@ -15,9 +15,9 @@ The four resource tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 | `providers` | `api_key TEXT NOT NULL` | Literal upstream key for a built-in provider |
 | `models` | `api_base TEXT`, `api_key TEXT` | Nullable complete endpoint and upstream key for a custom model |
 | `mcps` | `url TEXT NOT NULL`, `api_key TEXT`, `allowed_tools TEXT NOT NULL` | Streamable HTTP endpoint, optional bearer token and a JSON array of permitted tool names |
-| `keys` | `verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)` | SHA-256 digest of the client key |
+| `keys` | `secret TEXT NOT NULL UNIQUE CHECK (length(secret) > 0)` | Client key value, available for copying in the local console |
 
-The first transaction creates the schema and the default key verifier. The creating process holds the plaintext until its one-time local API response or shutdown. Upstream credentials are stored in plaintext for outbound calls, so the database and its backups contain those credentials. New requests use the saved configuration and in-flight requests retain their original generation. [Local resource API](../standalone/rust-serve.md#managing-resources)
+The first transaction creates the schema and saves the generated default client key. The database and its backups contain both client keys and upstream credentials in plaintext. Restrict access to these files to the gateway owner. The gateway compiles client keys into an in-memory authentication index when it activates the configuration. [Local resource API](../standalone/rust-serve.md#managing-resources)
 
 `logs` stores one row per finished gateway request. Resource edits preserve log history, including the names used at the time of the request.
 

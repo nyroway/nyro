@@ -51,13 +51,13 @@ pub struct Mcp {
     pub allowed_tools: Vec<String>,
 }
 
-/// Private database snapshot. Resource values are literal and client keys are SHA-256 verifiers.
+/// Private database snapshot. All resource values, including client keys, are literal.
 #[derive(Clone, Default, Serialize)]
 pub struct StoredConfig {
     pub providers: Vec<Provider>,
     pub models: Vec<Model>,
     pub mcps: Vec<Mcp>,
-    pub keys: BTreeMap<String, [u8; 32]>,
+    pub keys: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -161,17 +161,13 @@ impl Config {
                     key: default_key()?,
                 });
             }
-            let digests = keys
-                .into_iter()
-                .map(|entry| Ok((entry.id, client_key_digest(&entry.key)?)))
-                .collect::<Result<_>>()?;
-            compile_keys(digests)
+            compile_keys(keys.iter().map(|entry| (&entry.id, &entry.key)))
         })
     }
 }
 
 impl StoredConfig {
-    /// Bound the compact JSON representation, including all key IDs and verifier bytes.
+    /// Bound the compact JSON representation, including credentials.
     pub fn check_size(&self) -> Result<()> {
         serde_json::to_writer(SizeBudget(MAX_CONFIG_BYTES), self)
             .context("stored configuration exceeds size limit")
@@ -193,12 +189,7 @@ impl StoredConfig {
             "Resource id must be URL-addressable and at most 2048 bytes."
         );
         compile_resources(&self.providers, &self.models, &self.mcps, || {
-            compile_keys(
-                self.keys
-                    .iter()
-                    .map(|(id, &digest)| (id.clone(), digest))
-                    .collect(),
-            )
+            compile_keys(self.keys.iter())
         })
     }
 
@@ -251,22 +242,23 @@ impl io::Write for SizeBudget {
     }
 }
 
-/// Validate a supplied personal client key before discarding its plaintext.
-pub fn client_key_digest(key: &str) -> Result<[u8; 32]> {
+pub fn validate_client_key(key: &str) -> Result<()> {
     ensure!(
         !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
         "invalid client key"
     );
-    Ok(nyro_authn::key_digest(key))
+    Ok(())
 }
 
-fn compile_keys(keys: Vec<(String, [u8; 32])>) -> Result<KeyAuth> {
-    ensure!(!keys.is_empty(), "at least one client key is required");
-    ensure!(
-        keys.iter().all(|(id, _)| !id.trim().is_empty()),
-        "invalid client key"
-    );
-    KeyAuth::for_digests(LOCAL_SUBJECT, keys).context("invalid or duplicate client keys")
+fn compile_keys<'a>(keys: impl Iterator<Item = (&'a String, &'a String)>) -> Result<KeyAuth> {
+    let mut digests = Vec::new();
+    for (id, key) in keys {
+        ensure!(!id.trim().is_empty(), "invalid client key");
+        validate_client_key(key)?;
+        digests.push((id.clone(), nyro_authn::key_digest(key)));
+    }
+    ensure!(!digests.is_empty(), "at least one client key is required");
+    KeyAuth::for_digests(LOCAL_SUBJECT, digests).context("invalid or duplicate client keys")
 }
 
 fn compile_resources(

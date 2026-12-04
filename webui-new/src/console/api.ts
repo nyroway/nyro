@@ -35,7 +35,6 @@ export interface Resource {
   allowed_tools?: string[];
 }
 export interface CatalogProvider { id: string; name: string; models: string[] }
-export interface IssuedKey { id: string; key: string }
 interface Settings { log_retention_days: number }
 
 async function send(path: string, init: RequestInit) {
@@ -65,17 +64,14 @@ export function getCatalog(signal: AbortSignal) {
   return read<CatalogProvider[]>("provider-catalog", signal);
 }
 
-export function getClaimStatus(signal: AbortSignal) {
-  return read<{ id: string | null }>("bootstrap-key", signal);
-}
-
-export function claimKey() {
-  return api<IssuedKey>("bootstrap-key", { method: "POST" });
+export async function getKeySecret(id: string, signal: AbortSignal) {
+  const result = await api<{ key: string }>("key-secret", { method: "POST", body: JSON.stringify({ id }), signal });
+  return result.key;
 }
 
 export function saveResource(kind: ResourceKind, previous: string | undefined, body: object) {
   const path = previous === undefined ? kind : kind + "/" + encodeURIComponent(previous);
-  return api<Resource & { key?: string }>(path, {
+  return api<Resource>(path, {
     method: previous === undefined ? "POST" : "PUT", body: JSON.stringify(body),
   });
 }

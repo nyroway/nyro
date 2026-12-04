@@ -4,7 +4,7 @@ pub mod resources;
 
 use crate::Error;
 use nyro_config::gateway::{
-    MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, client_key_digest,
+    MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, validate_client_key,
 };
 use sqlx::{
     Connection, SqliteConnection,
@@ -13,7 +13,7 @@ use sqlx::{
 use std::{fs, io, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4f4c5958; // OLYX
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const SCHEMA: [&str; 8] = [
     "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT",
     "CREATE TABLE models (id TEXT PRIMARY KEY, api_base TEXT, api_key TEXT) STRICT",
@@ -21,7 +21,7 @@ const SCHEMA: [&str; 8] = [
     id TEXT PRIMARY KEY, url TEXT NOT NULL, api_key TEXT, allowed_tools TEXT NOT NULL
 ) STRICT",
     "CREATE TABLE keys (
-    id TEXT PRIMARY KEY, verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)
+    id TEXT PRIMARY KEY, secret TEXT NOT NULL UNIQUE CHECK (length(secret) > 0)
 ) STRICT",
     "CREATE TABLE logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -52,10 +52,7 @@ pub struct Store {
 }
 
 impl Store {
-    pub async fn open(
-        path: &Path,
-        generate_key: impl FnOnce() -> String,
-    ) -> Result<(Self, Option<String>), Error> {
+    pub async fn open(path: &Path, generate_key: impl FnOnce() -> String) -> Result<Self, Error> {
         let name = path.to_str().ok_or(Error::Storage)?;
         #[cfg(windows)]
         let network_or_device = matches!(path.components().next(),
@@ -103,13 +100,10 @@ impl Store {
             .await
             .map_err(|_| Error::Storage)?;
         match initialize(&mut db, empty, generate_key).await {
-            Ok(key) => Ok((
-                Self {
-                    db,
-                    write_pending: false,
-                },
-                key,
-            )),
+            Ok(()) => Ok(Self {
+                db,
+                write_pending: false,
+            }),
             Err(error) => {
                 db.close().await.map_err(|_| Error::Storage)?;
                 Err(error)
@@ -243,7 +237,7 @@ async fn initialize(
     db: &mut SqliteConnection,
     empty_file: bool,
     generate_key: impl FnOnce() -> String,
-) -> Result<Option<String>, Error> {
+) -> Result<(), Error> {
     let mut tx = db
         .begin_with("BEGIN EXCLUSIVE")
         .await
@@ -275,46 +269,41 @@ async fn initialize(
     }
     activity::prune(&mut tx).await?;
     let mut state = read(&mut tx).await?;
-    let key = if state.keys.is_empty() {
+    if state.keys.is_empty() {
         let key = generate_key();
-        let verifier = client_key_digest(&key).map_err(|_| Error::Invalid)?;
-        state.keys.insert("default".into(), verifier);
-        Some(key)
-    } else {
-        None
-    };
-    state.compile().map_err(|_| Error::Schema)?;
-    if key.is_some() {
-        sqlx::query("INSERT INTO keys (id, verifier) VALUES ('default', ?)")
-            .bind(state.keys["default"].as_slice())
+        validate_client_key(&key).map_err(|_| Error::Invalid)?;
+        sqlx::query("INSERT INTO keys (id, secret) VALUES ('default', ?)")
+            .bind(&key)
             .execute(&mut *tx)
             .await
             .map_err(|_| Error::Storage)?;
+        state.keys.insert("default".into(), key);
     }
-    tx.commit().await.map_err(|_| Error::OutcomeUnknown)?;
-    Ok(key)
+    state.compile().map_err(|_| Error::Schema)?;
+    tx.commit().await.map_err(|_| Error::OutcomeUnknown)
 }
 
 async fn read(db: &mut SqliteConnection) -> Result<StoredConfig, Error> {
     // octet_length reads SQLite record headers without materializing oversized text/blob cells.
     // Stop scanning once row envelopes alone exceed the budget, even if every field is empty.
-    const MIN_ROW_BYTES: i64 = 16;
+    // A client key is a JSON map entry with four quotes and a colon.
+    const MIN_KEY_OVERHEAD: i64 = 5;
     let lower_bound: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(?1 + bytes), 0) FROM (
-            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(api_key), 0) AS bytes FROM providers
+        "SELECT coalesce(sum(bytes), 0) FROM (
+            SELECT 16 + coalesce(octet_length(id), 0) + coalesce(octet_length(api_key), 0) AS bytes FROM providers
             UNION ALL
-            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(api_base), 0) +
+            SELECT 16 + coalesce(octet_length(id), 0) + coalesce(octet_length(api_base), 0) +
                    coalesce(octet_length(api_key), 0) FROM models
             UNION ALL
-            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(url), 0) +
+            SELECT 16 + coalesce(octet_length(id), 0) + coalesce(octet_length(url), 0) +
                    coalesce(octet_length(api_key), 0) + coalesce(octet_length(allowed_tools), 0) FROM mcps
             UNION ALL
-            SELECT coalesce(octet_length(id), 0) + coalesce(octet_length(verifier), 0) FROM keys
+            SELECT ?1 + coalesce(octet_length(id), 0) + coalesce(octet_length(secret), 0) FROM keys
             LIMIT ?2
         )",
     )
-    .bind(MIN_ROW_BYTES)
-    .bind(MAX_CONFIG_BYTES as i64 / MIN_ROW_BYTES + 1)
+    .bind(MIN_KEY_OVERHEAD)
+    .bind(MAX_CONFIG_BYTES as i64 / MIN_KEY_OVERHEAD + 1)
     .fetch_one(&mut *db)
     .await
     .map_err(|_| Error::Schema)?;
@@ -356,15 +345,12 @@ async fn read(db: &mut SqliteConnection) -> Result<StoredConfig, Error> {
             allowed_tools,
         });
     }
-    for (id, verifier) in sqlx::query_as::<_, (String, Vec<u8>)>("SELECT id, verifier FROM keys")
+    state.keys = sqlx::query_as::<_, (String, String)>("SELECT id, secret FROM keys")
         .fetch_all(db)
         .await
         .map_err(|_| Error::Schema)?
-    {
-        state
-            .keys
-            .insert(id, verifier.try_into().map_err(|_| Error::Schema)?);
-    }
+        .into_iter()
+        .collect();
     state.check_size().map_err(|_| Error::Schema)?;
     Ok(state)
 }
@@ -418,10 +404,10 @@ async fn write_rows(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(
             .await
             .map_err(|_| Error::Storage)?;
     }
-    for (id, verifier) in &state.keys {
-        sqlx::query("INSERT INTO keys (id, verifier) VALUES (?, ?)")
+    for (id, secret) in &state.keys {
+        sqlx::query("INSERT INTO keys (id, secret) VALUES (?, ?)")
             .bind(id)
-            .bind(verifier.as_slice())
+            .bind(secret)
             .execute(&mut *db)
             .await
             .map_err(|_| Error::Storage)?;
@@ -463,7 +449,7 @@ mod tests {
     #[tokio::test]
     async fn cancellation_during_retention_prune_rolls_back_settings_and_rows() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut store, _) = Store::open(&dir.path().join("gateway.db"), || "key".into())
+        let mut store = Store::open(&dir.path().join("gateway.db"), || "key".into())
             .await
             .unwrap();
         sqlx::query(
@@ -490,14 +476,13 @@ mod tests {
     #[tokio::test]
     async fn rejected_sql_insert_rolls_back_prior_deletes_and_the_store_can_retry() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut store, _) = Store::open(&dir.path().join("gateway.db"), || "original".into())
+        let mut store = Store::open(&dir.path().join("gateway.db"), || "original".into())
             .await
             .unwrap();
         let original = store.load().await.unwrap();
         let mut next = original.clone();
         next.keys.clear();
-        next.keys
-            .insert("replacement".into(), nyro_authn::key_digest("new-secret"));
+        next.keys.insert("replacement".into(), "new-secret".into());
         // A temporary trigger injects a real SQLite error after every table was cleared.
         sqlx::query("CREATE TEMP TRIGGER reject BEFORE INSERT ON keys BEGIN SELECT RAISE(ABORT, 'test failure'); END")
             .execute(&mut store.db).await.unwrap();
@@ -516,11 +501,10 @@ mod tests {
     async fn cancel_during_insert_closes_cleanly_and_leaves_the_original_generation() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway.db");
-        let (mut store, _) = Store::open(&path, || "original".into()).await.unwrap();
+        let mut store = Store::open(&path, || "original".into()).await.unwrap();
         let original = store.load().await.unwrap();
         let mut next = original.clone();
-        next.keys
-            .insert("later".into(), nyro_authn::key_digest("not-committed"));
+        next.keys.insert("later".into(), "not-committed".into());
 
         let (waiting, resume) = pause_on(&mut store, SqliteOperation::Insert).await;
         let mut save = Box::pin(store.save(&next));
@@ -534,10 +518,10 @@ mod tests {
         resume.send(()).unwrap();
         assert!(matches!(store.load().await, Err(Error::OutcomeUnknown)));
         store.close().await.unwrap();
-        let (mut store, issued) = Store::open(&path, || panic!("original key exists"))
+        let mut store = Store::open(&path, || panic!("original key exists"))
             .await
             .unwrap();
-        assert!(issued.is_none());
+
         assert_eq!(store.load().await.unwrap().keys, original.keys);
         store.close().await.unwrap();
     }

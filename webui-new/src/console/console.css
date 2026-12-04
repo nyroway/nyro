@@ -69,6 +69,8 @@ footer span { gap: 6px; } footer svg { width: 12px; height: 12px; }
 .connection-foot { flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 9px 14px 9px 19px; border-top: 1px solid var(--line); background: #fafafb; }
 .connection-foot > span { gap: 6px; color: var(--muted); font-size: 11px; }
 .copy-button { min-height: 27px; font-size: 11px; background: #ededf0; border-color: transparent; }
+.client-key-cell { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
+.client-key-cell > span { color: var(--muted); letter-spacing: 1px; }
 .shortcuts { justify-content: center; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
 .shortcuts > * { gap: 6px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 7px; font-size: 12px; }
 .shortcuts a:hover { background: var(--chrome); }
@@ -189,6 +191,7 @@ tbody tr:hover, tbody tr:focus-within { background: #f8f8fa; }
 }
 @media (max-width: 480px) {
   .optional-col, .breadcrumb > span, .breadcrumb > svg { display: none; }
+  .client-key-cell > span { display: none; }
   th:first-child { width: 54%; }
   .list-search { flex: 1 1 135px; }
   .toolbar { gap: 6px; }

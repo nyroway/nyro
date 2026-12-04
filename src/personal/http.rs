@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use nyro_config::gateway::MAX_CONFIG_BYTES;
 use nyro_control::{
@@ -123,29 +123,28 @@ async fn provider_catalog() -> Json<Vec<Value>> {
     }).collect())
 }
 
-fn claimable_id(state: &super::Managed) -> Option<&str> {
-    let verifier = nyro_authn::key_digest(state.bootstrap_key.as_deref()?);
-    state
-        .config
-        .keys
-        .iter()
-        .find(|(_, v)| **v == verifier)
-        .map(|(id, _)| id.as_str())
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeyId {
+    id: String,
 }
 
-async fn bootstrap_status(State(console): State<Arc<Console>>) -> Json<Value> {
+async fn key_secret(
+    State(console): State<Arc<Console>>,
+    body: Result<Json<KeyId>, JsonRejection>,
+) -> Response {
+    let id = match body {
+        Ok(Json(key)) => key.id,
+        Err(error) => return invalid_json(error),
+    };
     let state = console.state.lock().await;
-    Json(json!({ "id": claimable_id(&state) }))
-}
-
-async fn bootstrap_key(State(console): State<Arc<Console>>) -> Result<Json<Value>, ApiError> {
-    let mut state = console.state.lock().await;
     if !state.writable {
-        return Err(ApiError(Error::Storage));
+        return ApiError(Error::Storage).into_response();
     }
-    let id = claimable_id(&state).ok_or(Error::NotFound)?.to_owned();
-    let key = state.bootstrap_key.take().ok_or(Error::NotFound)?;
-    Ok(Json(json!({"id": id, "key": key})))
+    match state.config.keys.get(&id) {
+        Some(key) => Json(json!({ "id": id, "key": key })).into_response(),
+        None => ApiError(Error::NotFound).into_response(),
+    }
 }
 
 fn invalid_json(error: JsonRejection) -> Response {
@@ -224,7 +223,7 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
         .route("/logs/summary", get(log_summary))
         .route("/settings", get(settings).put(save_settings))
         .route("/provider-catalog", get(provider_catalog))
-        .route("/bootstrap-key", get(bootstrap_status).post(bootstrap_key))
+        .route("/key-secret", post(key_secret))
         .route("/:kind", get(list).post(create))
         .route("/:kind/*id", get(item).put(replace).delete(remove))
         .fallback(|| async { StatusCode::NOT_FOUND })

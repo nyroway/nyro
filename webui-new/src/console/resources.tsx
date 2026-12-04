@@ -1,40 +1,51 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, Search } from "lucide-react";
+import { Building2, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, Search } from "lucide-react";
 import { NavLink } from "react-router-dom";
-import { claimKey, deleteResource, getCatalog, getClaimStatus, listResources, saveResource,
-  type IssuedKey, type Resource, type ResourceKind } from "./api";
+import { deleteResource, getCatalog, getKeySecret, listResources, saveResource, type Resource, type ResourceKind } from "./api";
 import type { Copy } from "./copy";
 import { Drawer } from "./drawer";
 import { QueryError } from "./request-logs";
 import { viewResource } from "./resource-fields";
 import { ResourceForm } from "./resource-form";
 
-type Selection = { mode: "create" } | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource };
+type Selection = { mode: "create" } | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
+  | { mode: "copy"; row: Resource; secret: string };
 
-export function KeySecret({ issued, c, close }: { issued: IssuedKey; c: Copy; close: () => void }) {
-  const [message, setMessage] = useState("");
-  async function copy() {
-    try { await navigator.clipboard.writeText(issued.key); setMessage(c.copied); }
-    catch { setMessage(c.manualKey); }
+async function copyClientKey(id: string, signal: AbortSignal) {
+  const contents = getKeySecret(id, signal).then(key => new Blob([key], { type: "text/plain" }));
+  try {
+    const clipboard = navigator.clipboard;
+    if (typeof clipboard?.write === "function" && typeof ClipboardItem !== "undefined") {
+      // Start the write during the click so browsers retain user activation while the key loads.
+      await Promise.all([contents, clipboard.write([new ClipboardItem({ "text/plain": contents })])]);
+    } else {
+      const key = await (await contents).text();
+      signal.throwIfAborted();
+      await clipboard.writeText(key);
+    }
+  } catch {
+    return (await contents).text();
   }
-  return <Drawer title={c.saveKey} closeLabel={c.close} onClose={close}><strong>{issued.id}</strong><p>{c.keyOnce}</p>
-    <output aria-label={c.clientKey} className="key-secret">{issued.key}</output>
-    <div className="form-actions"><button className="button" onClick={() => void copy()}><CopyIcon />{c.copyKey}</button>
-      <button className="button primary" onClick={close}>{c.done}</button></div>
-    <p role="status">{message}</p></Drawer>;
 }
 
-export function Resources({ kind, c, onIssued }: { kind: ResourceKind; c: Copy; onIssued: (key: IssuedKey) => void }) {
+export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
   const [search, setSearch] = useState("");
   const [selection, select] = useState<Selection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const activeCopy = useRef<AbortController | null>(null);
+  useEffect(() => () => activeCopy.current?.abort(), []);
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (copied === null) return;
+    const timer = window.setTimeout(() => setCopied(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   const client = useQueryClient();
   const list = useQuery({ queryKey: ["console", "list", kind], queryFn: ({ signal }) => listResources(kind, signal) });
   const modelSection = kind === "models" || kind === "providers";
   const catalog = useQuery({ queryKey: ["console", "catalog"], queryFn: ({ signal }) => getCatalog(signal), enabled: modelSection });
-  const bootstrap = useQuery({ queryKey: ["console", "bootstrap"], queryFn: ({ signal }) => getClaimStatus(signal), enabled: kind === "keys" });
   const config = {
     models: { title: c.models, description: c.modelsIntro, add: c.addModel, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
     providers: { title: c.providers, description: c.providersIntro, add: c.addProvider, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
@@ -48,20 +59,38 @@ export function Resources({ kind, c, onIssued }: { kind: ResourceKind; c: Copy; 
     .filter(({ row, view }) => [row.id, view.title, ...view.columns].some(value => value.toLowerCase().includes(term)));
   const row = selection && "row" in selection ? selection.row : undefined;
   const detail = row && viewResource(kind, row, providers, c);
-  const failed = [list, ...(modelSection ? [catalog] : []), ...(kind === "keys" ? [bootstrap] : [])].find(query => query.isError);
+  const failed = [list, ...(modelSection ? [catalog] : [])].find(query => query.isError);
 
   function open(next: Selection | null) {
+    activeCopy.current?.abort();
     setError("");
     select(next);
   }
-  async function write(operation: () => Promise<(Resource & { key?: string }) | void>) {
+  async function copyKey(row: Resource) {
+    activeCopy.current?.abort();
+    const request = new AbortController();
+    activeCopy.current = request;
+    setCopied(null);
+    setError("");
+    try {
+      const manual = await copyClientKey(row.id, request.signal);
+      if (request.signal.aborted) return;
+      if (manual === undefined) setCopied(row.id);
+      else select({ mode: "copy", row, secret: manual });
+    } catch (cause) {
+      if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (activeCopy.current === request) activeCopy.current = null;
+    }
+  }
+  async function write(operation: () => Promise<Resource | void>) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      const saved = await operation();
+      await operation();
+      setCopied(null);
       select(null);
-      if (saved?.key) onIssued({ id: saved.id, key: saved.key });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -77,23 +106,28 @@ export function Resources({ kind, c, onIssued }: { kind: ResourceKind; c: Copy; 
     {modelSection && <nav className="resource-tabs" aria-label={c.modelViews}>
       <NavLink to="/models" end>{c.models}</NavLink><NavLink to="/models/providers">{c.providers}</NavLink></nav>}
     <div className="toolbar"><label className="list-search"><Search /><input type="search" aria-label={c.searchEntries}
-      placeholder={c.searchEntries} value={search} onChange={e => setSearch(e.target.value)} /></label>
-      {kind === "keys" && bootstrap.data?.id && <button className="button" disabled={busy}
-        onClick={() => void write(claimKey)}><KeyRound />{c.claim}</button>}</div>
+      placeholder={c.searchEntries} value={search} onChange={e => setSearch(e.target.value)} /></label></div>
     {error && !selection && <p role="alert" className="form-error">{error}</p>}
     {failed?.error ? <QueryError error={failed.error} retry={() => void failed.refetch()} c={c} /> :
       list.isPending || (modelSection && catalog.isPending) ? <p className="loading" role="status">{c.loading}</p> :
       <div className="panel">{entries.length ? <div className="table-scroll"><table>
-        <thead><tr>{config.headers.map((header, index) => <th key={header} className={index === 2 ? "optional-col" : undefined}>{header}</th>)}
+        <thead><tr>{config.headers.map((header, index) => <th key={header} className={index === (kind === "keys" ? 1 : 2) ? "optional-col" : undefined}>{header}</th>)}
           <th><span className="visually-hidden">{c.details}</span></th></tr></thead>
         <tbody>{entries.map(({ row, view }) => <tr key={row.id} onClick={() => open({ mode: "detail", row })}>
           <td><button className="target" aria-label={view.title} onClick={e => { e.stopPropagation(); open({ mode: "detail", row }); }}>
             <span className={"plate " + kind}><config.icon /></span><span><strong>{view.title}</strong>{view.subtitle && <small>{view.subtitle}</small>}</span>
-          </button></td><td>{view.columns[0]}</td><td className="optional-col">{view.columns[1]}</td><td><ChevronRight /></td></tr>)}</tbody>
+          </button></td><td className={kind === "keys" ? "optional-col" : undefined}>{view.columns[0]}</td>
+          {kind === "keys" ? <td><div className="client-key-cell"><span aria-label={c.hidden}>••••••••</span><button className="button copy-button" onClick={e => {
+            e.stopPropagation(); void copyKey(row);
+          }}>{copied === row.id ? <Check /> : <CopyIcon />}<span aria-live="polite">{copied === row.id ? c.copied : c.copyKey}</span></button></div></td> :
+            <td className="optional-col">{view.columns[1]}</td>}<td><ChevronRight /></td></tr>)}</tbody>
       </table></div> : <div className="feedback"><config.icon /><strong>{term ? c.noResults : c.noResources}</strong></div>}</div>}
     {selection && <Drawer title={selection.mode === "delete" ? c.confirmDelete :
-      selection.mode === "rotate" ? c.rotateTitle : selection.mode === "create" ? config.add : detail?.title ?? config.title}
+      selection.mode === "rotate" ? c.rotateTitle : selection.mode === "copy" ? c.copyKey : selection.mode === "create" ? config.add : detail?.title ?? config.title}
       closeLabel={c.close} busy={busy} onClose={() => open(null)}>
+      {selection.mode === "copy" && <><strong>{selection.row.id}</strong><p>{c.manualKey}</p>
+        <output aria-label={c.clientKey} className="key-secret" tabIndex={0}>{selection.secret}</output>
+        <button className="button" onClick={() => open(null)}>{c.done}</button></>}
       {(selection.mode === "create" || selection.mode === "edit") && <ResourceForm kind={kind} row={row} rows={rows} catalog={providers}
         busy={busy} c={c} cancel={() => open(null)} onSave={body => void write(() => saveResource(kind, row?.id, body))} />}
       {selection.mode === "detail" && detail && <><dl>{detail.details.map(([name, value]) =>

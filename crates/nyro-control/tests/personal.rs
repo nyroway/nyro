@@ -16,12 +16,11 @@ async fn connect(path: &Path) -> SqliteConnection {
 }
 
 #[tokio::test]
-async fn default_key_is_shown_once_and_one_owner_persists_only_its_verifier() {
+async fn default_key_survives_restart_under_exclusive_ownership() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let secret = "olx_private-one-time-key";
-    let (store, issued) = Store::open(&path, || secret.into()).await.unwrap();
-    assert_eq!(issued.as_deref(), Some(secret));
+    let secret = "olx_private-test-key";
+    let store = Store::open(&path, || secret.into()).await.unwrap();
     assert!(Store::open(&path, || panic!("second owner")).await.is_err());
     store.close().await.unwrap();
 
@@ -40,21 +39,20 @@ async fn default_key_is_shown_once_and_one_owner_persists_only_its_verifier() {
         .fetch_one(&mut db)
         .await
         .unwrap();
-    assert_eq!(version, 2);
-    let (id, bytes): (String, Vec<u8>) = sqlx::query_as("SELECT id, verifier FROM keys")
+    assert_eq!(version, 3);
+    let (id, saved): (String, String) = sqlx::query_as("SELECT id, secret FROM keys")
         .fetch_one(&mut db)
         .await
         .unwrap();
     assert_eq!(id, "default");
-    assert_eq!(bytes, nyro_authn::key_digest(secret));
+    assert_eq!(saved, secret);
     db.close().await.unwrap();
-    let file = std::fs::read(&path).unwrap();
-    assert!(!file.windows(secret.len()).any(|v| v == secret.as_bytes()));
 
-    let (store, issued) = Store::open(&path, || panic!("key was already issued"))
+    let mut store = Store::open(&path, || panic!("a saved key already exists"))
         .await
         .unwrap();
-    assert!(issued.is_none());
+    assert_eq!(store.load().await.unwrap().keys["default"], secret);
+
     assert!(
         Store::open(&path, || panic!("second owner of existing database"))
             .await
@@ -67,7 +65,7 @@ async fn default_key_is_shown_once_and_one_owner_persists_only_its_verifier() {
 async fn one_owner_holds_an_existing_wal_database() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (store, _) = Store::open(&path, || "first-key".into()).await.unwrap();
+    let store = Store::open(&path, || "first-key".into()).await.unwrap();
     store.close().await.unwrap();
     let mut db = connect(&path).await;
     sqlx::query("PRAGMA journal_mode = WAL")
@@ -75,7 +73,7 @@ async fn one_owner_holds_an_existing_wal_database() {
         .await
         .unwrap();
     db.close().await.unwrap();
-    let (store, _) = Store::open(&path, || panic!("durable key")).await.unwrap();
+    let store = Store::open(&path, || panic!("durable key")).await.unwrap();
     assert!(Store::open(&path, || panic!("second owner")).await.is_err());
     store.close().await.unwrap();
 }
@@ -84,7 +82,7 @@ async fn one_owner_holds_an_existing_wal_database() {
 async fn all_resources_roundtrip_and_invalid_replacement_keeps_the_previous_state() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (mut store, _) = Store::open(&path, || "first-key".into()).await.unwrap();
+    let mut store = Store::open(&path, || "first-key".into()).await.unwrap();
     let mut state = store.load().await.unwrap();
     state.providers.push(Provider {
         id: "deepseek".into(),
@@ -101,16 +99,14 @@ async fn all_resources_roundtrip_and_invalid_replacement_keeps_the_previous_stat
         api_key: Some("upstream-mcp-secret".into()),
         allowed_tools: vec!["search".into(), "list".into()],
     });
-    state
-        .keys
-        .insert("secondary".into(), nyro_authn::key_digest("second-key"));
+    state.keys.insert("secondary".into(), "second-key".into());
     store.save(&state).await.unwrap();
     store.close().await.unwrap();
 
-    let (mut store, issued) = Store::open(&path, || panic!("reset on reopen"))
+    let mut store = Store::open(&path, || panic!("reset on reopen"))
         .await
         .unwrap();
-    assert!(issued.is_none());
+
     let loaded = store.load().await.unwrap();
     assert_eq!(loaded.providers[0].api_key, "env.LITERAL");
     assert_eq!(loaded.models[0].id, "deepseek/chat");
@@ -124,9 +120,7 @@ async fn all_resources_roundtrip_and_invalid_replacement_keeps_the_previous_stat
 
     state.providers.clear();
     state.mcps.clear();
-    state
-        .keys
-        .insert("duplicate".into(), nyro_authn::key_digest("second-key"));
+    state.keys.insert("duplicate".into(), "second-key".into());
     assert!(store.save(&state).await.is_err());
     let retained = store.load().await.unwrap();
     assert_eq!(retained.providers[0].id, "deepseek");
@@ -139,7 +133,7 @@ async fn all_resources_roundtrip_and_invalid_replacement_keeps_the_previous_stat
 async fn valid_empty_key_table_reissues_once_but_corrupt_resources_remain_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (store, _) = Store::open(&path, || "old-key".into()).await.unwrap();
+    let store = Store::open(&path, || "old-key".into()).await.unwrap();
     store.close().await.unwrap();
     let mut db = connect(&path).await;
     sqlx::query("DELETE FROM keys")
@@ -147,12 +141,8 @@ async fn valid_empty_key_table_reissues_once_but_corrupt_resources_remain_untouc
         .await
         .unwrap();
     db.close().await.unwrap();
-    let (mut store, issued) = Store::open(&path, || "reissued-key".into()).await.unwrap();
-    assert_eq!(issued.as_deref(), Some("reissued-key"));
-    assert_eq!(
-        store.load().await.unwrap().keys["default"],
-        nyro_authn::key_digest("reissued-key")
-    );
+    let mut store = Store::open(&path, || "reissued-key".into()).await.unwrap();
+    assert_eq!(store.load().await.unwrap().keys["default"], "reissued-key");
     store.close().await.unwrap();
 
     let mut db = connect(&path).await;
@@ -169,10 +159,28 @@ async fn valid_empty_key_table_reissues_once_but_corrupt_resources_remain_untouc
 }
 
 #[tokio::test]
+async fn a_key_snapshot_near_the_size_limit_can_be_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let mut store = Store::open(&path, || "first-key".into()).await.unwrap();
+    let mut state = store.load().await.unwrap();
+    let prefix = "x".repeat(4077);
+    state.keys = (0..256)
+        .map(|i| (format!("k{i:03}"), format!("{prefix}{i:03}")))
+        .collect();
+    store.save(&state).await.unwrap();
+    store.close().await.unwrap();
+
+    let mut store = Store::open(&path, || unreachable!()).await.unwrap();
+    assert_eq!(store.load().await.unwrap().keys, state.keys);
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn refuses_oversize_durable_resources_and_save_before_replacing_rows() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (mut store, _) = Store::open(&path, || "valid-key".into()).await.unwrap();
+    let mut store = Store::open(&path, || "valid-key".into()).await.unwrap();
     let mut state = store.load().await.unwrap();
     state.providers.push(Provider {
         id: "deepseek".into(),
@@ -200,7 +208,7 @@ async fn creates_owner_only_and_refuses_looser_permissions_or_symlinks() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (store, _) = Store::open(&path, || "secret".into()).await.unwrap();
+    let store = Store::open(&path, || "secret".into()).await.unwrap();
     store.close().await.unwrap();
     assert_eq!(
         std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
@@ -223,7 +231,7 @@ async fn rejects_a_preexisting_public_rollback_journal() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (store, _) = Store::open(&path, || "secret".into()).await.unwrap();
+    let store = Store::open(&path, || "secret".into()).await.unwrap();
     store.close().await.unwrap();
     let journal = dir.path().join("gateway.db-journal");
     std::fs::write(&journal, [0; 512]).unwrap();
@@ -241,7 +249,7 @@ async fn canonical_local_path_uses_private_acls_for_database_and_journal() {
     let dir = tempfile::tempdir().unwrap();
     let parent = std::fs::canonicalize(dir.path()).unwrap();
     let path = parent.join("gateway.db");
-    let (store, _) = Store::open(&path, || "secret".into()).await.unwrap();
+    let store = Store::open(&path, || "secret".into()).await.unwrap();
     for name in ["gateway.db", "gateway.db-journal"] {
         let file = std::fs::File::open(parent.join(name)).unwrap();
         nyro_control::private_file::check_private(&file).unwrap();
@@ -290,8 +298,8 @@ async fn bootstrap_failure_leaves_no_partial_schema_and_can_be_retried() {
         .unwrap();
     assert_eq!(tables, 0);
     db.close().await.unwrap();
-    let (store, key) = Store::open(&path, || "valid-retry".into()).await.unwrap();
-    assert_eq!(key.as_deref(), Some("valid-retry"));
+    let mut store = Store::open(&path, || "valid-retry".into()).await.unwrap();
+    assert_eq!(store.load().await.unwrap().keys["default"], "valid-retry");
     store.close().await.unwrap();
 }
 
@@ -306,16 +314,15 @@ async fn concurrent_first_starts_have_one_owner_and_one_durable_key() {
     let (a, b) = tokio::join!(start("first-key"), start("second-key"));
     let mut winners: Vec<_> = [a.unwrap(), b.unwrap()].into_iter().flatten().collect();
     assert_eq!(winners.len(), 1);
-    let (store, issued) = winners.pop().unwrap();
+    let mut store = winners.pop().unwrap();
+    let winner = store.load().await.unwrap().keys.remove("default").unwrap();
+    assert!(matches!(winner.as_str(), "first-key" | "second-key"));
     store.close().await.unwrap();
-    let (mut store, again) = Store::open(&path, || panic!("winner's key must survive"))
+    let mut store = Store::open(&path, || panic!("winner's key must survive"))
         .await
         .unwrap();
-    assert!(again.is_none());
-    assert_eq!(
-        store.load().await.unwrap().keys["default"],
-        nyro_authn::key_digest(&issued.unwrap())
-    );
+
+    assert_eq!(store.load().await.unwrap().keys["default"], winner);
     store.close().await.unwrap();
 }
 
@@ -325,6 +332,9 @@ async fn altered_branded_schema_preserves_data_and_refuses_bootstrap() {
         "ALTER TABLE providers ADD COLUMN notes TEXT;
          INSERT INTO providers VALUES ('deepseek', 'secret', 'must survive');",
         "DROP TABLE keys; CREATE TABLE keys (id TEXT, verifier BLOB) STRICT;",
+        "PRAGMA user_version = 2; DROP TABLE keys;
+         CREATE TABLE keys (id TEXT PRIMARY KEY, verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)) STRICT;
+         INSERT INTO keys VALUES ('old-key', zeroblob(32));",
         "PRAGMA user_version = 1; DROP TABLE logs; DROP TABLE settings;",
         "ALTER TABLE logs ADD COLUMN payload TEXT;",
         "DELETE FROM settings;",
@@ -334,7 +344,7 @@ async fn altered_branded_schema_preserves_data_and_refuses_bootstrap() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway.db");
-        let (store, _) = Store::open(&path, || "original".into()).await.unwrap();
+        let store = Store::open(&path, || "original".into()).await.unwrap();
         store.close().await.unwrap();
         let mut db = connect(&path).await;
         sqlx::raw_sql(alter).execute(&mut db).await.unwrap();
@@ -381,7 +391,7 @@ fn llm(timestamp_ms: i64) -> LogEntry {
 async fn activity_pages_filter_by_kind_and_keep_resource_saves_independent() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (mut store, _) = Store::open(&path, || "initial".into()).await.unwrap();
+    let mut store = Store::open(&path, || "initial".into()).await.unwrap();
     let now = now_ms();
     let unknown = LogEntry {
         status: 0,
@@ -446,12 +456,10 @@ async fn activity_pages_filter_by_kind_and_keep_resource_saves_independent() {
     };
     store.set_settings(settings).await.unwrap();
     let mut config = store.load().await.unwrap();
-    config
-        .keys
-        .insert("extra".into(), nyro_authn::key_digest("another-key"));
+    config.keys.insert("extra".into(), "another-key".into());
     store.save(&config).await.unwrap();
     store.close().await.unwrap();
-    let (mut store, _) = Store::open(&path, || panic!("key is durable"))
+    let mut store = Store::open(&path, || panic!("key is durable"))
         .await
         .unwrap();
     assert_eq!(store.settings().await.unwrap(), settings);
@@ -466,7 +474,7 @@ async fn activity_pages_filter_by_kind_and_keep_resource_saves_independent() {
 async fn retention_controls_reads_and_physically_prunes_on_update_maintenance_and_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
-    let (mut store, _) = Store::open(&path, || "key".into()).await.unwrap();
+    let mut store = Store::open(&path, || "key".into()).await.unwrap();
     let now = now_ms();
     assert_eq!(store.settings().await.unwrap().log_retention_days, 7);
     for age in [0, 2, 8] {
@@ -523,7 +531,7 @@ async fn retention_controls_reads_and_physically_prunes_on_update_maintenance_an
         .await
         .unwrap();
     db.close().await.unwrap();
-    let (mut store, _) = Store::open(&path, || panic!("key is durable"))
+    let mut store = Store::open(&path, || panic!("key is durable"))
         .await
         .unwrap();
     store.append_log(&llm(now)).await.unwrap();
@@ -540,7 +548,7 @@ async fn retention_controls_reads_and_physically_prunes_on_update_maintenance_an
 #[tokio::test]
 async fn summaries_distinguish_unknown_zero_and_overflowing_usage() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut store, _) = Store::open(&dir.path().join("gateway.db"), || "key".into())
+    let mut store = Store::open(&dir.path().join("gateway.db"), || "key".into())
         .await
         .unwrap();
     let unknown = llm(now_ms());

@@ -7,8 +7,8 @@ import { resolveInitialLocale, type Locale } from "../lib/messages";
 import { copy } from "./copy";
 import { Overview } from "./overview";
 import { Logs } from "./request-logs";
-import { KeySecret, Resources } from "./resources";
-import type { IssuedKey, ResourceKind } from "./api";
+import { Resources } from "./resources";
+import type { ResourceKind } from "./api";
 import { Settings } from "./settings";
 import "./console.css";
 
@@ -24,7 +24,6 @@ function initialLocale(): Locale {
 export function Console() {
   const [locale, setLocale] = useState(initialLocale);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [issuedKeys, setIssuedKeys] = useState<IssuedKey[]>([]);
   const menuButton = useRef<HTMLButtonElement>(null);
   const sidebar = useRef<HTMLElement>(null);
   const navigate = useNavigate();
@@ -92,10 +91,9 @@ export function Console() {
           <RefreshCw />{c.refresh}</button></div></header>
       <main key={location.pathname}><Routes><Route index element={<Overview c={c} locale={locale} />} />
         {resourcePages.map(([path, kind]) => <Route key={path} path={path}
-          element={<Resources kind={kind} c={c} onIssued={key => setIssuedKeys(keys => [...keys, key])} />} />)}
+          element={<Resources kind={kind} c={c} />} />)}
         <Route path="logs" element={<Logs c={c} locale={locale} />} />
         <Route path="settings" element={<Settings c={c} />} /></Routes></main>
       <footer><span><Server />SQLite</span><span>{c.access}</span></footer></div>
-    {issuedKeys[0] && <KeySecret key={issuedKeys[0].id} issued={issuedKeys[0]} c={c} close={() => setIssuedKeys(keys => keys.slice(1))} />}
   </div>;
 }
