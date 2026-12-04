@@ -32,6 +32,14 @@ server-dev: webui-build
 webui-build:
 	cd webui && pnpm install && pnpm build
 
+.PHONY: openlynx openlynx-console
+openlynx: openlynx-console
+	cargo build --locked -p nyro --bin openlynx
+
+openlynx-console:
+	pnpm -C webui-new install --frozen-lockfile
+	pnpm -C webui-new build
+
 # Format all Rust code
 fmt:
 	cargo fmt --all
@@ -41,12 +49,12 @@ fmt-check:
 	cargo fmt --all -- --check
 
 # Type check & lint everything
-check: fmt-check
+check: fmt-check openlynx-console
 	cargo check --workspace
 	cd webui && pnpm build
 
 # Run all Rust tests across the workspace
-test:
+test: openlynx-console
 	cargo test --workspace --exclude nyro-desktop --no-default-features
 
 # Run tests for nyro-core only
@@ -171,6 +179,7 @@ help:
 	@echo "  make server       Build server binary (release, webui embedded)"
 	@echo "  make server-slim  Build slim server binary (release, no embedded webui)"
 	@echo "  make tools        Build nyro-tools binary (release)"
+	@echo "  make openlynx     Build OpenLynx with the embedded personal console (debug)"
 	@echo "  make server-dev   Run server binary (debug)"
 	@echo "  make webui-build  Build frontend only"
 	@echo "  make fmt          Format Rust code"

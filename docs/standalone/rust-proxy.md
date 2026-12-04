@@ -2,7 +2,7 @@
 
 [中文](rust-proxy_CN.md)
 
-Build the root binary with `cargo build -p nyro --bin openlynx`. This source-built entry is separate from the released desktop and `nyro-server` applications.
+Build the root binary and its embedded console with `make openlynx`. This source-built entry is separate from the released desktop and `nyro-server` applications.
 
 ```sh
 export UPSTREAM_MODEL=your-backend-model

@@ -1,6 +1,7 @@
 """Run after cargo build -p nyro --bin openlynx. All traffic stays on loopback."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from html.parser import HTMLParser
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -16,6 +17,39 @@ MODEL = "openlynx/team/assistant"
 PUBLIC_MODEL = "team/assistant"
 VENDOR_KEY = "env.OPENLYNX_SQLITE_FIXTURE"
 CLIENT_ERROR = range(400, 500)
+
+
+class ConsoleAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.scripts = []
+        self.styles = []
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if tag == "script" and attrs.get("type") == "module":
+            self.scripts.append(attrs["src"])
+        if tag == "link" and attrs.get("rel") == "stylesheet":
+            self.styles.append(attrs["href"])
+
+
+def check_console(listen):
+    status, mime, page = request_http(listen, "GET", "/console/")
+    assert (status, mime.split(";")[0]) == (200, "text/html"), (status, mime)
+    assets = ConsoleAssets()
+    assets.feed(page.decode())
+    assert assets.scripts and assets.styles
+    for url in assets.scripts + assets.styles:
+        assert url.startswith("/console/assets/")
+        code, mime, content = request_http(listen, "GET", url)
+        assert code == 200 and content and ("javascript" in mime if url in assets.scripts else "text/css" in mime)
+    assert request_http(listen, "GET", "/console/logs?kind=mcp") == (200, "text/html; charset=utf-8", page)
+    for path in ("/console/assets/missing.js", "/console/unknown"):
+        assert request_http(listen, "GET", path)[0] == 404
+    for path in ("/console/", "/console/logs", assets.scripts[0]):
+        assert request_http(listen, "GET", path, headers={"Host": "foreign.invalid"})[0] == 403
+    status, mime, _ = request_http(listen, "GET", "/console/api/v1/logs?kind=unknown")
+    assert status == 400 and "application/json" in mime
 
 
 class LocalUpstream(Upstream):
@@ -34,6 +68,8 @@ class LocalUpstream(Upstream):
                                "finish_reason": "stop"}]}
         if value["messages"][0]["content"] == "private-usage-fixture":
             result["usage"] = {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
+        elif value["messages"][0]["content"] == "zero-usage-fixture":
+            result["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
         data = json.dumps(result).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -104,6 +140,7 @@ def exercise(root, upstream):
 
     with gateway("default"):
         assert db.is_file() and not (db.parent / "client.key").exists()
+        check_console(listen)
         assert admin("GET", "logs") == []
         assert admin("GET", "settings") == {"log_retention_days": 7}
         assert admin("PUT", "settings", {"log_retention_days": 14}) == {"log_retention_days": 14}
@@ -259,6 +296,8 @@ def exercise(root, upstream):
     for label, args in [("yaml", ["--config", str(config)]),
                         ("quick", ["--model", "quick", "--api-base", url + new_target])]:
         with gateway(label, *args):
+            for path in ("/console/", "/console/logs", "/console/assets/missing.js"):
+                assert request_http(listen, "GET", path)[0] == 404
             admin("GET", "keys", expect=404)
             admin("GET", "logs", expect=404)
             admin("GET", "settings", expect=404)

@@ -1,13 +1,11 @@
 # Testing Guide
 
-Nyro's automated tests are organised by **what they validate**, not by an
-abstract "pyramid level". Every suite is independently runnable from a
-single `pytest` invocation (or `cargo test` for unit tests) and is wired
-into CI under [.github/workflows/ci.yml](../../.github/workflows/ci.yml).
+The Rust unit tests, Python smoke tests and pytest suites can each be run locally. The CI jobs are defined in [.github/workflows/ci.yml](../../.github/workflows/ci.yml).
 
 | Suite | Layer | Validates | CI Job |
 |-------|-------|-----------|--------|
 | Unit tests | Rust | Pure protocol/transformer logic, `nyro-tools` internals | `unit-tests` |
+| [Personal console](../standalone/rust-serve.md#local-verification) | OpenLynx + Chromium | Embedded routes, live SQLite usage and logs, workload filters and pagination | `build` |
 | Proxy E2E (protocol matrix) | Python pytest | `client_protocol × recorded_fixture` round-trip through `nyro-server` | `e2e-proxy-tests` |
 | Admin E2E | Python pytest | `nyro-server` full-mode admin API + SQLite | `e2e-admin-tests` |
 | Storage E2E | Python pytest | SQLite ↔ Postgres / pgvector behavioural equivalence | `storage-tests` (daily) |
@@ -29,6 +27,7 @@ into CI under [.github/workflows/ci.yml](../../.github/workflows/ci.yml).
   scrubbing).
 - **Run locally**:
   ```bash
+  make openlynx-console
   cargo test --workspace --exclude nyro-desktop --exclude nyro-server
   ```
 - **CI**: `unit-tests` job on every push / PR.

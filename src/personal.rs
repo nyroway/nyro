@@ -2,6 +2,7 @@
 mod database;
 mod http;
 mod logs;
+mod web;
 
 use database::Database;
 pub(crate) use http::mount;

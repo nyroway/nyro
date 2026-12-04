@@ -213,14 +213,13 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
         .route("/:kind/*id", get(item).put(replace).delete(remove))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(MAX_CONFIG_BYTES))
-        .layer(middleware::from_fn(local_only))
         .with_state(console);
-    gateway.layer(axum::Extension(recorder)).nest(
-        "/console",
-        Router::new()
-            .nest("/api/v1", api)
-            .fallback(|| async { StatusCode::NOT_FOUND }),
-    )
+    let console = super::web::routes()
+        .nest("/api/v1", api)
+        .layer(middleware::from_fn(local_only));
+    gateway
+        .layer(axum::Extension(recorder))
+        .nest_service("/console", console)
 }
 
 fn loopback(ip: IpAddr) -> bool {

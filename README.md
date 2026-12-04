@@ -43,7 +43,7 @@ Claude Code · Codex CLI · Gemini CLI · OpenCode
 
 Nyro ships as a **desktop app** (macOS / Windows / Linux) and a **standalone server binary** for headless and self-hosted deployments.
 
-Build the experimental personal gateway with `cargo build -p nyro --bin openlynx`, then run `./target/debug/openlynx`. It opens `~/.openlynx/openlynx.db` and serves the gateway and local management API at `127.0.0.1:19530`. On first startup, call `POST /console/api/v1/bootstrap-key` to get your client key. [Personal SQLite gateway](docs/standalone/rust-serve.md#personal-sqlite-gateway)
+Build the experimental personal gateway with `make openlynx` (Rust, Node.js 22.13+ and pnpm 11), then run `./target/debug/openlynx`. Open `http://127.0.0.1:19530/console/` to copy client endpoints, see usage and inspect LLM and MCP requests from the local SQLite database. On first startup, call `POST /console/api/v1/bootstrap-key` to get your client key. [Personal SQLite gateway](docs/standalone/rust-serve.md#personal-sqlite-gateway)
 
 To use a YAML file, run `openlynx --config gateway.yaml`. For a single model, set `DEEPSEEK_API_KEY` and run `openlynx --model deepseek/deepseek-flash`. [Single-model quick start](docs/standalone/rust-serve.md#single-model-quick-start) · [Built-in providers](docs/standalone/rust-serve.md#built-in-providers) · [YAML example](docs/standalone/openlynx.yaml)
 

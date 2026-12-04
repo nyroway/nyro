@@ -6,6 +6,8 @@
 
 运行 `openlynx` 或 `openlynx serve`，即可打开 `~/.openlynx/openlynx.db`。网关和本地 JSON 管理 API 共用 `127.0.0.1:19530`。使用 `--database PATH` 指定其他 SQLite 文件，使用 `--listen HOST:PORT` 修改监听地址。新库的模型列表为空，网关自动生成第一个客户端密钥。
 
+在本机浏览器打开 `http://127.0.0.1:19530/console/`。概览显示 LLM 基础地址、已配置的 MCP 服务端点、保留期内的用量及最近请求。日志支持按 LLM 或 MCP 筛选并加载更早的记录。点击列表行可以查看上游报告的 Token 数或 MCP 方法及工具结果。缺失值显示为 `—`。资源和设置可通过管理 API 修改。
+
 在另一个终端中领取默认客户端密钥。此时，创建数据库的进程应仍在运行。
 
 ```sh
@@ -29,7 +31,7 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
   -H 'Content-Type: application/json' --data-binary @model.json
 ```
 
-客户端现在可以使用已领取的密钥调用 `my-chat`。管理 API 默认允许本机免登录访问。连接来源必须是回环地址，请求中的主机必须是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。网页控制台将在后续阶段接入。
+客户端现在可以使用已领取的密钥调用 `my-chat`。管理 API 默认允许本机免登录访问。连接来源必须是回环地址，请求中的主机必须是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。
 
 从回环地址连接的反向代理也会被网关识别为本机。请只转发客户端需要的网关路径，例如 `/v1/`、`/v1beta/` 或 `/mcp/`，将 `/console/` 限于本机访问。
 
@@ -204,6 +206,8 @@ openlynx serve --database ./control.db --admin-token-file ./admin.token \
 
 ## 本地验证
 
-运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 和 `cargo build -p nyro --bin openlynx` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+使用 Rust、Node.js 22.13+ 和 pnpm 11 运行 `make openlynx`。没有 Make 时依次运行 `pnpm -C webui-new install --frozen-lockfile`、`pnpm -C webui-new build` 和 `cargo build --locked -p nyro --bin openlynx`。修改前端后先构建页面，再构建二进制。运行时页面已内嵌到二进制中。运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+
+浏览器验收需要 Python Playwright 和 Chromium。安装方式为 `python3 -m pip install playwright` 和 `python3 -m playwright install chromium`，再运行 `python3 tests/openlynx_console_smoke.py`。测试会启动临时数据库和本地模拟上游。
 
 PostgreSQL 集成测试需要通过 `NYRO_TEST_CONTROL_POSTGRES_URL` 明确指定一个空的临时数据库，再运行 `cargo test -p nyro-control --test resources postgres_resources -- --ignored`。测试会在该库保留测试资源；没有明确的数据库设置时不会执行。
