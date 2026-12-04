@@ -128,11 +128,39 @@ fn columns(kind: Kind) -> &'static [(&'static str, bool)] {
 }
 pub struct Store {
     connection: Option<Backend>,
+    closing: Option<tokio::task::JoinHandle<Result<(), Error>>>,
 }
 enum Backend {
     Sqlite(SqliteConnection),
     Postgres(PgConnection),
 }
+impl Backend {
+    async fn close(self) -> Result<(), Error> {
+        match self {
+            Self::Sqlite(db) => db.close().await,
+            Self::Postgres(db) => db.close().await,
+        }
+        .map_err(|_| Error::Storage)
+    }
+}
+
+// SQLite can still hold its exclusive lock while rolling back a failed operation.
+// Start shutdown on error or cancellation and let Store::close wait for it.
+struct CloseOnError<'a> {
+    store: &'a mut Store,
+    runtime: tokio::runtime::Handle,
+    succeeded: bool,
+}
+impl Drop for CloseOnError<'_> {
+    fn drop(&mut self) {
+        if !self.succeeded
+            && let Some(db) = self.store.connection.take()
+        {
+            self.store.closing = Some(self.runtime.spawn(db.close()));
+        }
+    }
+}
+
 impl Store {
     pub async fn open(path: &Path) -> Result<Self, Error> {
         let mut options = std::fs::OpenOptions::new();
@@ -200,6 +228,7 @@ impl Store {
         tx.commit().await.map_err(|_| Error::Storage)?;
         let mut store = Self {
             connection: Some(Backend::Sqlite(db)),
+            closing: None,
         };
         store.snapshot().await?;
         Ok(store)
@@ -254,59 +283,62 @@ impl Store {
         tx.commit().await.map_err(|_| Error::Storage)?;
         let mut store = Self {
             connection: Some(Backend::Postgres(db)),
+            closing: None,
         };
         store.snapshot().await?;
         Ok(store)
     }
     pub async fn snapshot(&mut self) -> Result<Snapshot, Error> {
-        let mut connection = self.connection.take().ok_or(Error::Storage)?;
-        let result = tokio::time::timeout(Duration::from_secs(5), async {
-            match &mut connection {
-                Backend::Sqlite(db) => read_sqlite(db).await,
-                Backend::Postgres(db) => {
-                    let mut tx = db.begin().await.map_err(|_| Error::Storage)?;
-                    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|_| Error::Storage)?;
-                    let snapshot = read_postgres(&mut tx).await?;
-                    tx.commit().await.map_err(|_| Error::Storage)?;
-                    Ok(snapshot)
-                }
+        self.run(Error::Storage, async |connection| match connection {
+            Backend::Sqlite(db) => read_sqlite(db).await,
+            Backend::Postgres(db) => {
+                let mut tx = db.begin().await.map_err(|_| Error::Storage)?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| Error::Storage)?;
+                let snapshot = read_postgres(&mut tx).await?;
+                tx.commit().await.map_err(|_| Error::Storage)?;
+                Ok(snapshot)
             }
         })
         .await
-        .unwrap_or(Err(Error::Storage));
-        if result.is_ok() {
-            self.connection = Some(connection);
-        }
-        result
     }
     pub async fn save(&mut self, snapshot: &Snapshot) -> Result<(), Error> {
         validate(snapshot)?;
-        let mut connection = self.connection.take().ok_or(Error::Storage)?;
         let rows = encode(snapshot)?;
-        let result = tokio::time::timeout(Duration::from_secs(5), async {
-            match &mut connection {
-                Backend::Sqlite(db) => save_sqlite(db, &rows).await,
-                Backend::Postgres(db) => save_postgres(db, &rows).await,
-            }
+        self.run(Error::OutcomeUnknown, async |connection| match connection {
+            Backend::Sqlite(db) => save_sqlite(db, &rows).await,
+            Backend::Postgres(db) => save_postgres(db, &rows).await,
         })
         .await
-        .unwrap_or(Err(Error::OutcomeUnknown));
-        // Dropped/failed durable writes fail closed. Reopen to reconcile an uncertain commit.
-        if result.is_ok() {
-            self.connection = Some(connection);
-        }
+    }
+    async fn run<T>(
+        &mut self,
+        timeout_error: Error,
+        operation: impl AsyncFnOnce(&mut Backend) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut guard = CloseOnError {
+            store: self,
+            runtime: tokio::runtime::Handle::current(),
+            succeeded: false,
+        };
+        let db = guard.store.connection.as_mut().ok_or(Error::Storage)?;
+        let result = tokio::time::timeout(Duration::from_secs(5), operation(db))
+            .await
+            .unwrap_or(Err(timeout_error));
+        guard.succeeded = result.is_ok();
         result
     }
-    pub async fn close(mut self) -> Result<(), Error> {
-        match self.connection.take() {
-            Some(Backend::Sqlite(db)) => db.close().await,
-            Some(Backend::Postgres(db)) => db.close().await,
-            None => return Ok(()),
+    pub async fn close(self) -> Result<(), Error> {
+        match self.connection {
+            Some(db) => db.close().await,
+            None => self
+                .closing
+                .ok_or(Error::Storage)?
+                .await
+                .map_err(|_| Error::Storage)?,
         }
-        .map_err(|_| Error::Storage)
     }
 }
 type Rows = Vec<(Kind, Vec<Map<String, Value>>)>;
@@ -568,4 +600,56 @@ async fn save_postgres(db: &mut PgConnection, rows: &Rows) -> Result<(), Error> 
         }
     }
     tx.commit().await.map_err(|_| Error::OutcomeUnknown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resource::edit;
+
+    #[tokio::test]
+    async fn close_waits_for_a_failed_sqlite_write_to_release_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resources.db");
+        let mut store = Store::open(&path).await.unwrap();
+        let candidate = edit(
+            &store.snapshot().await.unwrap(),
+            Kind::Consumers,
+            None,
+            Some(serde_json::json!({"id": "rejected"})),
+        )
+        .unwrap();
+        let Some(Backend::Sqlite(db)) = store.connection.as_mut() else {
+            unreachable!()
+        };
+        sqlx::query(
+            "CREATE TRIGGER fail_insert BEFORE INSERT ON consumers
+             BEGIN SELECT RAISE(ABORT, 'test failure'); END",
+        )
+        .execute(&mut *db)
+        .await
+        .unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        let mut started_tx = Some(started_tx);
+        db.lock_handle().await.unwrap().set_rollback_hook(move || {
+            if let Some(started) = started_tx.take() {
+                let _ = started.send(());
+                let _ = resume_rx.recv();
+            }
+        });
+
+        let mut closing = std::pin::pin!(async {
+            assert!(matches!(store.save(&candidate).await, Err(Error::Storage)));
+            store.close().await.unwrap();
+        });
+        tokio::select! {
+            biased;
+            () = &mut closing => panic!("store closed before its rollback finished"),
+            started = started_rx => started.unwrap(),
+        }
+        resume_tx.send(()).unwrap();
+        closing.await;
+        Store::open(&path).await.unwrap().close().await.unwrap();
+    }
 }
