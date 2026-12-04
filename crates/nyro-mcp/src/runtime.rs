@@ -3,10 +3,11 @@ use crate::{
     config::{self, Config},
     error,
     handler::Handler,
+    observation::{Delivery, Observation, RequestObserver},
 };
 use axum::{
     body::{Body, to_bytes},
-    http::{Request, Response, StatusCode},
+    http::{Method, Request, Response, StatusCode},
 };
 use nyro_authn::Authenticator;
 use nyro_limit::ConcurrencyLimit;
@@ -70,6 +71,16 @@ pub enum BuildError {
     #[error("could not build MCP HTTP client")]
     Http,
 }
+
+fn known_method(method: &str) -> Option<&'static str> {
+    match method {
+        "server/discover" => Some("server/discover"),
+        "tools/list" => Some("tools/list"),
+        "tools/call" => Some("tools/call"),
+        _ => None,
+    }
+}
+
 impl Runtime {
     pub fn new(
         config: Config,
@@ -133,45 +144,50 @@ impl Runtime {
     }
     pub async fn handle(
         &self,
-        request: Request<Body>,
+        mut request: Request<Body>,
         cancellation: CancellationToken,
     ) -> Response<Body> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let request_id = NEXT.fetch_add(1, Ordering::Relaxed);
-        let server_id = request
+        let start = Instant::now();
+        let headers_only = request.method() == Method::HEAD;
+        let server = request
             .uri()
             .path()
             .strip_prefix("/mcp/")
-            .filter(|id| config::valid_id(id))
-            .unwrap_or("unknown")
-            .to_owned();
-        let operation = match request
+            .and_then(|id| self.config.servers.get_key_value(id))
+            .map(|(id, server)| (id.as_str(), server));
+        let server_id = server.map(|(id, _)| id);
+        let operation = request
             .headers()
             .get("mcp-method")
             .and_then(|v| v.to_str().ok())
-        {
-            Some("server/discover") => "server/discover",
-            Some("tools/list") => "tools/list",
-            Some("tools/call") => "tools/call",
-            _ => "unsupported",
-        };
+            .and_then(known_method);
+        let mut observation = request
+            .extensions_mut()
+            .remove::<RequestObserver>()
+            .map(|observer| Observation::new(observer, start, server_id, operation));
         let span = tracing::info_span!("mcp_request", request_id, server_id, operation);
-        let start = Instant::now();
-        let timeout = self
-            .policies
-            .services
-            .get(&server_id)
+        let timeout = server_id
+            .and_then(|id| self.policies.services.get(id))
             .map_or(self.request_timeout(), |p| {
                 Duration::from_millis(p.execution.request_timeout_ms)
             });
         let deadline = start + timeout;
         let cancel = cancellation.child_token();
         let guard = cancel.clone().drop_guard();
-        let result = tokio::select! {
+        let (result, interrupted) = tokio::select! {
             biased;
-            _=cancel.cancelled()=>error::reject(StatusCode::SERVICE_UNAVAILABLE,"MCP request cancelled"),
-            _=tokio::time::sleep_until(deadline)=>error::reject(StatusCode::GATEWAY_TIMEOUT,"MCP request deadline exceeded"),
-            result=self.dispatch(request,cancel.clone(),deadline).instrument(span)=>result,
+            _ = cancel.cancelled() => (
+                error::reject(StatusCode::SERVICE_UNAVAILABLE, "MCP request cancelled"),
+                Some(Delivery::Cancelled),
+            ),
+            _ = tokio::time::sleep_until(deadline) => (
+                error::reject(StatusCode::GATEWAY_TIMEOUT, "MCP request deadline exceeded"),
+                Some(Delivery::Timeout),
+            ),
+            result = self.dispatch(request, server, cancel.clone(), deadline, &mut observation)
+                .instrument(span) => (result, None),
         };
         tracing::info!(
             request_id,
@@ -182,25 +198,38 @@ impl Runtime {
             elapsed_ms = start.elapsed().as_millis() as u64,
             "MCP request dispatched"
         );
-        guard.disarm();
-        result
+        if interrupted.is_none() {
+            guard.disarm();
+        }
+        // HEAD delivery finishes at the response headers.
+        let result = if headers_only {
+            result.map(|_| Body::empty())
+        } else {
+            result
+        };
+        match (observation, interrupted) {
+            (Some(mut observation), Some(delivery)) => {
+                // The interruption is final. Its buffered error response must still be readable.
+                observation.status = result.status().as_u16();
+                observation.finish(delivery);
+                result
+            }
+            (Some(observation), None) => {
+                body::retain(result, None, cancel, deadline, Some(observation))
+            }
+            (None, _) => result,
+        }
     }
     async fn dispatch(
         &self,
         request: Request<Body>,
+        server: Option<(&str, &config::Server)>,
         cancel: CancellationToken,
         deadline: Instant,
+        observation: &mut Option<Observation>,
     ) -> Response<Body> {
         let (parts, body) = request.into_parts();
-        let Some(id) = parts
-            .uri
-            .path()
-            .strip_prefix("/mcp/")
-            .filter(|id| config::valid_id(id))
-        else {
-            return error::reject(StatusCode::NOT_FOUND, "MCP service not found");
-        };
-        let Some(server) = self.config.servers.get(id) else {
+        let Some((id, server)) = server else {
             return error::reject(StatusCode::NOT_FOUND, "MCP service not found");
         };
         if parts.uri.query().is_some() {
@@ -212,7 +241,7 @@ impl Runtime {
         if parts.headers.contains_key("origin") {
             return error::reject(StatusCode::FORBIDDEN, "Browser origins are not supported");
         }
-        if parts.method != axum::http::Method::POST {
+        if parts.method != Method::POST {
             return error::reject(StatusCode::METHOD_NOT_ALLOWED, "MCP requires POST");
         }
         if parts.headers.contains_key("mcp-session-id")
@@ -267,6 +296,10 @@ impl Runtime {
         if rpc_id.is_none() || raw.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
             return error::reject(StatusCode::BAD_REQUEST, "A JSON-RPC request is required");
         }
+        let operation = known_method(method);
+        if let Some(record) = observation.as_mut() {
+            record.method = operation;
+        }
         // SDK validates encoding and body/header consistency. Reject duplicates
         // here so HTTP and JSON parsers cannot choose different routing metadata.
         for header in [
@@ -296,7 +329,7 @@ impl Runtime {
                 ErrorData::unsupported_protocol_version(version, &[ProtocolVersion::V_2026_07_28]),
             );
         }
-        if !matches!(method, "server/discover" | "tools/list" | "tools/call") {
+        if operation.is_none() {
             return error::response(
                 StatusCode::NOT_FOUND,
                 rpc_id,
@@ -332,12 +365,15 @@ impl Runtime {
                     ErrorData::header_mismatch("MCP name does not match body", None),
                 );
             }
-            if !server.allowed_tools.iter().any(|tool| tool == name) {
+            let Some(tool) = server.allowed_tools.iter().find(|tool| *tool == name) else {
                 return error::response(
                     StatusCode::FORBIDDEN,
                     rpc_id,
                     ErrorData::invalid_request("Tool access denied", None),
                 );
+            };
+            if let Some(record) = observation.as_mut() {
+                record.tool = Some(tool.clone());
             }
         }
         let permit = if method == "server/discover" {
@@ -385,6 +421,9 @@ impl Runtime {
             config: execution.clone(),
             server: selected.clone(),
             deadline,
+            rpc_outcome: observation
+                .as_ref()
+                .map(|record| record.rpc_outcome.clone()),
         };
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
@@ -401,10 +440,12 @@ impl Runtime {
         let response = service
             .handle(Request::from_parts(parts, Body::from(bytes)))
             .await;
-        let (parts, body) = response.into_parts();
-        Response::from_parts(
-            parts,
-            body::retain(Body::new(body), permit, cancel, deadline),
+        body::retain(
+            response.map(Body::new),
+            permit,
+            cancel,
+            deadline,
+            observation.take(),
         )
     }
 }

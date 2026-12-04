@@ -1,7 +1,11 @@
 //! Coordinate durable SQLite saves with local gateway activation.
+mod database;
 mod http;
+mod logs;
 
-pub(crate) use http::router;
+use database::Database;
+pub(crate) use http::mount;
+pub(crate) use logs::Recorder;
 
 use crate::{bootstrap, client_key, gateway::GatewayRuntime};
 use nyro_config::gateway::StoredConfig;
@@ -18,13 +22,14 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 
 struct Managed {
-    store: Option<Store>,
+    writable: bool,
     config: StoredConfig,
     bootstrap_key: Option<String>,
 }
 
 pub(crate) struct Console {
     state: Mutex<Managed>,
+    database: Arc<Database>,
     application: Arc<bootstrap::Application>,
     host: Arc<Host<GatewayRuntime>>,
 }
@@ -37,23 +42,27 @@ impl Console {
     ) -> anyhow::Result<Arc<Self>> {
         let (mut store, bootstrap_key) = Store::open(path, client_key::generate).await?;
         let config = store.load().await?;
-        bootstrap::activate(&host, candidate(&application, &config)?).await?;
+        let runtime = candidate(&application, &config)?;
+        let database = Database::start(store)?;
+        if let Err(error) = bootstrap::activate(&host, runtime).await {
+            database.close().await?;
+            return Err(error);
+        }
         Ok(Arc::new(Self {
             state: Mutex::new(Managed {
-                store: Some(store),
+                writable: true,
                 config,
                 bootstrap_key,
             }),
+            database,
             application,
             host,
         }))
     }
 
     pub(crate) async fn close(&self) -> anyhow::Result<()> {
-        let store = self.state.lock().await.store.take();
-        if let Some(store) = store {
-            store.close().await?;
-        }
+        self.state.lock().await.writable = false;
+        self.database.close().await?;
         Ok(())
     }
 
@@ -68,19 +77,21 @@ impl Console {
         tokio::spawn(async move {
             let mut state = self.state.lock().await;
             let Managed {
-                store,
+                writable,
                 config,
                 bootstrap_key,
             } = &mut *state;
-            let db = store.as_mut().ok_or(Error::Storage)?;
+            if !*writable {
+                return Err(Error::Storage);
+            }
+            let db = &self.database;
             let mut next = config.clone();
             let response =
                 resources::edit(&mut next, kind, id.as_deref(), body, client_key::generate)?;
             let runtime = candidate(&self.application, &next)?;
             if let Err(error) = db.save(&next).await {
-                if matches!(error, Error::OutcomeUnknown)
-                    && let Some(db) = store.take()
-                {
+                if matches!(error, Error::OutcomeUnknown) {
+                    *writable = false;
                     let _ = db.close().await;
                 }
                 return Err(error);
@@ -88,9 +99,8 @@ impl Console {
             if bootstrap::activate(&self.host, runtime).await.is_err() {
                 // Kernel publication failed, so the preceding generation still serves.
                 if db.save(config).await.is_err() {
-                    if let Some(db) = store.take() {
-                        let _ = db.close().await;
-                    }
+                    *writable = false;
+                    let _ = db.close().await;
                     return Err(Error::OutcomeUnknown);
                 }
                 return Err(Error::Storage);

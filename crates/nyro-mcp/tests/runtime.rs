@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+#[path = "runtime/observation.rs"]
+mod observation;
+
 fn config(url: &str) -> Config {
     serde_json::from_value(json!({"servers":{"knowledge":{
         "transport":"http","url":url,"bearer_token":"upstream-secret",
@@ -141,17 +144,25 @@ async fn upstream(mode: &'static str) -> Upstream {
                         json!({"tools":[{"name":"hidden","inputSchema":{"type":"object"}}],"nextCursor":"page2","ttlMs":60000,"cacheScope":"public"})
                     }
                 },
-                "tools/call"=>{calls.fetch_add(1,Ordering::SeqCst);json!({"resultType":"complete","content":[{"type":"text","text":"tool-result"}],"structuredContent":[1,2],"isError":true})},
+                "tools/call"=>{calls.fetch_add(1,Ordering::SeqCst);json!({"resultType":"complete","content":[{"type":"text","text":"tool-result"}],"structuredContent":[1,2],"isError":mode!="success"})},
                 other=>panic!("unexpected method {other}"),
             };
             let body=json!({"jsonrpc":"2.0","id":value["id"],"result":result}).to_string();
             if value["method"]=="tools/call" {
-                if mode=="protocol-error" {
+                if matches!(mode,"protocol-error" | "internal-error") {
+                    let code=if mode=="internal-error"{-32603}else{-32602};
                     return axum::http::Response::builder().header("content-type","application/json")
-                        .body(Body::from(json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":-32602,"message":"sensitive-upstream-error","data":{"secret":"sensitive-error-data"}}}).to_string())).unwrap();
+                        .body(Body::from(json!({"jsonrpc":"2.0","id":value["id"],"error":{"code":code,"message":"sensitive-upstream-error","data":{"secret":"sensitive-error-data"}}}).to_string())).unwrap();
                 }
 
                 if mode=="slow" {tokio::time::sleep(std::time::Duration::from_secs(5)).await;}
+                if mode=="progress" {
+                    let progress = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{
+                        "progressToken":value["params"]["_meta"]["progressToken"],"progress":1
+                    }});
+                    return axum::http::Response::builder().header("content-type","text/event-stream")
+                        .body(Body::from(format!("data: {progress}\n\ndata: {body}\n\n"))).unwrap();
+                }
                 if mode=="disconnect" {
                     return axum::http::Response::builder().header("content-type","text/event-stream")
                         .body(Body::from_stream(futures::stream::iter([Err::<axum::body::Bytes,_>(std::io::Error::other("fixture disconnect"))]))).unwrap();

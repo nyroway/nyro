@@ -53,6 +53,21 @@ When a custom model endpoint contains a query string, management responses retur
 
 A successful save persists the resource and activates it for new requests. In-flight requests finish with the configuration they started with. A validation error leaves both the database and the active configuration intact. For an invalid model endpoint, the error identifies the problem and omits credentials and query values.
 
+### Request history and settings
+
+SQLite records one row when an LLM or MCP client request finishes, including rejected requests and interrupted streams. Model retries contribute to the same row. An LLM row carries the public model, client protocol and known token usage. Missing usage is `null`, and a measured zero is `0`. An MCP row carries the service, method, and permitted tool name when known. A tool that returns `isError: true` has `outcome: "tool_error"` even when its HTTP status is 200. The log stores metadata only.
+
+| Local management request | Result |
+|---|---|
+| `GET /console/api/v1/logs` | Newest IDs first, 50 rows by default. Use `kind=llm` or `kind=mcp`, `limit=1` to `200`, and `before=<last-id>` for the next page. |
+| `GET /console/api/v1/logs/summary` | `requests`, `requests_with_usage`, and the sum of known `total_tokens` in the retention window. Accepts the same `kind` filter. |
+| `GET /console/api/v1/settings` | Current `log_retention_days`, 7 by default. |
+| `PUT /console/api/v1/settings` | Accepts `{"log_retention_days":14}`. Choose a positive whole number of days. Shortening retention deletes expired rows immediately. |
+
+For example, `curl -sS 'http://127.0.0.1:19530/console/api/v1/logs?kind=mcp&limit=10'` retrieves the ten most recent MCP requests. Retention runs on startup and hourly while the gateway is running. Queries always apply the current retention window. To try this development build alongside an earlier SQLite schema, start it with a fresh path such as `openlynx --database ./openlynx-dev.db`.
+
+If SQLite fails to write a request record, the gateway reports the failure in its process log. History and summary requests then return HTTP 503 for the rest of that run because the retained history is incomplete.
+
 ## Single-model quick start
 
 With `DEEPSEEK_API_KEY` set in your environment, start the gateway in the foreground. Clients use `deepseek-flash` as the model name.

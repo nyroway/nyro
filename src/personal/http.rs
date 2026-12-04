@@ -1,7 +1,10 @@
 use super::Console;
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State, rejection::JsonRejection},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, Path, Query, Request, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -10,8 +13,12 @@ use axum::{
 use nyro_config::gateway::MAX_CONFIG_BYTES;
 use nyro_control::{
     Error,
-    personal::resources::{self, Kind},
+    personal::{
+        activity::{Log, LogKind, LogSummary, Settings},
+        resources::{self, Kind},
+    },
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     net::{IpAddr, SocketAddr},
@@ -96,13 +103,7 @@ async fn write(
     };
     let body = match body {
         Ok(Json(body)) => body,
-        Err(error) => {
-            return (
-                error.status(),
-                Json(json!({"error":{"code":"invalid_json", "message":"Expected a JSON resource within the 1 MiB limit."}})),
-            )
-                .into_response();
-        }
+        Err(error) => return invalid_json(error),
     };
     match console.mutate(kind, id, Some(body)).await {
         Ok(value) => (status, Json(value)).into_response(),
@@ -118,7 +119,7 @@ async fn remove(
 }
 async fn bootstrap_key(State(console): State<Arc<Console>>) -> Result<Json<Value>, ApiError> {
     let mut state = console.state.lock().await;
-    if state.store.is_none() {
+    if !state.writable {
         return Err(ApiError(Error::Storage));
     }
     let key = state.bootstrap_key.take().ok_or(Error::NotFound)?;
@@ -132,15 +133,94 @@ async fn bootstrap_key(State(console): State<Arc<Console>>) -> Result<Json<Value
     Ok(Json(json!({"id": id, "key": key})))
 }
 
-pub(crate) fn router(console: Arc<Console>) -> Router {
-    Router::new()
+fn invalid_json(error: JsonRejection) -> Response {
+    (error.status(), Json(json!({"error":{"code":"invalid_json", "message":"Expected a valid JSON object within the 1 MiB limit."}}))).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogQuery {
+    kind: Option<LogKind>,
+    before: Option<i64>,
+    limit: Option<u32>,
+}
+
+async fn request_logs(
+    State(console): State<Arc<Console>>,
+    query: Result<Query<LogQuery>, QueryRejection>,
+) -> Result<Json<Vec<Log>>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        Error::InvalidResource(
+            "Use kind=llm or kind=mcp, a positive before cursor, and a limit from 1 to 200.",
+        )
+    })?;
+    Ok(Json(
+        console
+            .database
+            .logs(query.kind, query.before, query.limit.unwrap_or(50))
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SummaryQuery {
+    kind: Option<LogKind>,
+}
+
+async fn log_summary(
+    State(console): State<Arc<Console>>,
+    query: Result<Query<SummaryQuery>, QueryRejection>,
+) -> Result<Json<LogSummary>, ApiError> {
+    let Query(query) = query.map_err(|_| {
+        Error::InvalidResource("Use kind=llm or kind=mcp to filter the log summary.")
+    })?;
+    Ok(Json(console.database.log_summary(query.kind).await?))
+}
+
+async fn settings(State(console): State<Arc<Console>>) -> Result<Json<Settings>, ApiError> {
+    Ok(Json(console.database.settings().await?))
+}
+
+async fn save_settings(
+    State(console): State<Arc<Console>>,
+    body: Result<Json<Settings>, JsonRejection>,
+) -> Response {
+    let settings = match body {
+        Ok(Json(settings)) => settings,
+        Err(JsonRejection::JsonDataError(_)) => {
+            return ApiError(Error::InvalidResource(
+                "Expected log_retention_days as a positive integer.",
+            ))
+            .into_response();
+        }
+        Err(error) => return invalid_json(error),
+    };
+    match console.database.set_settings(settings).await {
+        Ok(settings) => Json(settings).into_response(),
+        Err(error) => ApiError(error).into_response(),
+    }
+}
+
+pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
+    let recorder = super::Recorder(console.database.clone());
+    let api = Router::new()
+        .route("/logs", get(request_logs))
+        .route("/logs/summary", get(log_summary))
+        .route("/settings", get(settings).put(save_settings))
         .route("/bootstrap-key", post(bootstrap_key))
         .route("/:kind", get(list).post(create))
         .route("/:kind/*id", get(item).put(replace).delete(remove))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(MAX_CONFIG_BYTES))
         .layer(middleware::from_fn(local_only))
-        .with_state(console)
+        .with_state(console);
+    gateway.layer(axum::Extension(recorder)).nest(
+        "/console",
+        Router::new()
+            .nest("/api/v1", api)
+            .fallback(|| async { StatusCode::NOT_FOUND }),
+    )
 }
 
 fn loopback(ip: IpAddr) -> bool {
