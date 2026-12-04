@@ -1,5 +1,7 @@
 //! Persistent local credential shared by file-backed and temporary gateways.
 use anyhow::{Context, Result, ensure};
+#[cfg(windows)]
+use nyro_control::private_file as windows;
 use rand::{
     distributions::{Alphanumeric, DistString},
     rngs::OsRng,
@@ -9,13 +11,25 @@ use std::{
     io::{self, Read, Write},
     path::Path,
 };
-#[cfg(windows)]
-mod windows;
+
+fn default_directory() -> Result<std::path::PathBuf> {
+    Ok(std::env::home_dir()
+        .context("could not find the user home directory")?
+        .join(".openlynx"))
+}
+
+pub(crate) fn default_database() -> Result<std::path::PathBuf> {
+    let directory = default_directory()?;
+    prepare_directory(&directory)?;
+    Ok(directory.join("openlynx.db"))
+}
+
+pub(crate) fn generate() -> String {
+    format!("olx_{}", Alphanumeric.sample_string(&mut OsRng, 43))
+}
 
 pub(crate) fn load_default() -> Result<String> {
-    let directory = std::env::home_dir()
-        .context("could not find the user home directory")?
-        .join(".openlynx");
+    let directory = default_directory()?;
     let path = directory.join("client.key");
     let key =
         load_or_create(&directory).with_context(|| format!("could not use {}", path.display()))?;
@@ -24,21 +38,7 @@ pub(crate) fn load_default() -> Result<String> {
 }
 
 fn load_or_create(directory: &Path) -> Result<String> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        builder.mode(0o700);
-        builder.recursive(true).create(directory)?;
-        let metadata = fs::metadata(directory)?;
-        ensure!(
-            metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
-            "client key directory must be owned by the current user and writable only by its owner"
-        );
-    }
-    #[cfg(not(unix))]
-    builder.recursive(true).create(directory)?;
-
+    prepare_directory(directory)?;
     let path = directory.join("client.key");
     match open_key(&path) {
         Ok(file) => return read_key(file),
@@ -46,7 +46,7 @@ fn load_or_create(directory: &Path) -> Result<String> {
         Err(e) => return Err(e.into()),
     }
 
-    let key = format!("olx_{}", Alphanumeric.sample_string(&mut OsRng, 43));
+    let key = generate();
     // Publish a fully written private file. Concurrent first starts read the winner's key.
     #[cfg(windows)]
     let mut temp = tempfile::Builder::new().make_in(directory, windows::create_private)?;
@@ -61,6 +61,25 @@ fn load_or_create(directory: &Path) -> Result<String> {
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => read_key(open_key(&path)?),
         Err(e) => Err(e.error.into()),
     }
+}
+
+fn prepare_directory(directory: &Path) -> Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        builder.mode(0o700);
+        builder.recursive(true).create(directory)?;
+        let metadata = fs::metadata(directory)?;
+        ensure!(
+            metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
+            "OpenLynx directory must be owned by the current user and writable only by its owner"
+        );
+    }
+    #[cfg(not(unix))]
+    builder.recursive(true).create(directory)?;
+
+    Ok(())
 }
 
 fn open_key(path: &Path) -> io::Result<File> {

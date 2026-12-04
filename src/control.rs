@@ -95,7 +95,7 @@ fn error(error: Error) -> Response {
     let (status, code) = match error {
         Error::NotFound => (StatusCode::NOT_FOUND, "not_found"),
         Error::AlreadyExists | Error::Referenced => (StatusCode::CONFLICT, "resource_conflict"),
-        Error::Invalid => (StatusCode::BAD_REQUEST, "invalid_resource"),
+        Error::Invalid | Error::InvalidResource(_) => (StatusCode::BAD_REQUEST, "invalid_resource"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable"),
     };
     failure(status, code)

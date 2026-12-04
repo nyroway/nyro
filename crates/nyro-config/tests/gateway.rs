@@ -1,4 +1,6 @@
-use nyro_config::gateway::Config;
+use nyro_config::gateway::{
+    Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, client_key_digest,
+};
 
 const CUSTOM: &str =
     "models: [{id: openlynx/team/model, api_base: env.ENDPOINT, api_key: env.UPSTREAM}]";
@@ -363,4 +365,199 @@ fn builtin_models_use_the_catalog_key_and_keep_workloads_independent() {
         assert_eq!(model.workloads, workloads);
         assert_eq!(model.backends[0].upstream_model, public);
     }
+}
+
+fn stored_gateway() -> StoredConfig {
+    StoredConfig {
+        keys: [("first".into(), nyro_authn::key_digest("client-key"))].into(),
+        ..Default::default()
+    }
+}
+
+fn assert_console_error(stored: &StoredConfig, reason: &str) {
+    let message = stored
+        .compile_for_console()
+        .err()
+        .expect("invalid snapshot");
+    assert!(message.contains(reason), "expected {reason}, got {message}");
+    assert!(!message.contains("private-marker"));
+}
+
+#[test]
+fn console_errors_explain_invalid_routes_without_echoing_keys_urls_or_model_names() {
+    let mut stored = stored_gateway();
+    let custom = Model {
+        id: "private-marker".into(),
+        api_base: Some("https://example.test/messages".into()),
+        api_key: Some("private-marker".into()),
+    };
+    stored.models = vec![
+        custom.clone(),
+        Model {
+            id: "openlynx/private-marker".into(),
+            ..custom
+        },
+    ];
+    assert_console_error(&stored, "duplicate public model name");
+    stored.models.truncate(1);
+    for url in [
+        "https://user:private-marker@example.test/messages",
+        "https://example.test/unsupported?token=private-marker",
+    ] {
+        stored.models[0].api_base = Some(url.into());
+        assert_console_error(&stored, "api_base");
+    }
+    stored.models[0].api_base = None;
+    assert_console_error(&stored, "requires api_base");
+    stored.models[0] = Model {
+        id: "deepseek/private-marker".into(),
+        api_base: None,
+        api_key: None,
+    };
+    assert_console_error(&stored, "undeclared provider");
+    stored.providers.push(Provider {
+        id: "private-marker".into(),
+        api_key: "private-marker".into(),
+    });
+    assert_console_error(&stored, "unknown built-in provider");
+}
+
+#[test]
+fn stored_ids_fit_in_console_item_paths() {
+    let mut stored = stored_gateway();
+    let digest = nyro_authn::key_digest("client-key");
+    stored.keys = [("é".repeat(1024), digest)].into();
+    assert!(stored.compile_for_console().is_ok());
+    for id in ["", ".", "..", "bad\u{0085}id", &"é".repeat(1025)] {
+        stored.keys = [(id.into(), digest)].into();
+        assert_console_error(&stored, "2048 bytes");
+        assert!(stored.compile().is_err());
+    }
+    stored = stored_gateway();
+    stored.providers.push(Provider {
+        id: ".".into(),
+        api_key: "key".into(),
+    });
+    assert_console_error(&stored, "2048 bytes");
+    stored.providers.clear();
+    stored.mcps.push(Mcp {
+        id: "..".into(),
+        url: "https://example.test/mcp".into(),
+        api_key: None,
+        allowed_tools: vec!["find".into()],
+    });
+    assert_console_error(&stored, "2048 bytes");
+    stored.mcps.clear();
+    stored.models.push(Model {
+        id: ".".into(),
+        api_base: Some("https://example.test/messages".into()),
+        api_key: Some("key".into()),
+    });
+    assert_console_error(&stored, "2048 bytes");
+    assert!(
+        load("models: [{id: '.', api_base: https://example.test/messages, api_key: key}]").is_ok()
+    );
+}
+
+#[test]
+fn stored_empty_gateway_requires_at_least_one_valid_key() {
+    let mut stored = stored_gateway();
+    let compiled = stored.compile().unwrap();
+    assert!(compiled.llm.models.is_empty());
+    assert!(compiled.mcp.servers.is_empty());
+    assert!(compiled.llm_policies.require_client_key);
+    assert_eq!(
+        compiled.keys.authenticate("client-key").unwrap().id,
+        "local"
+    );
+    assert!(compiled.keys.authenticate("other").is_err());
+
+    stored.keys.clear();
+    assert!(stored.compile().is_err());
+    assert_console_error(&stored, "at least one client key");
+    stored
+        .keys
+        .insert("  ".into(), nyro_authn::key_digest("client-key"));
+    assert!(stored.compile().is_err());
+    stored.keys = [("first".into(), nyro_authn::key_digest(""))].into();
+    assert!(stored.compile().is_err());
+    stored = stored_gateway();
+    stored
+        .keys
+        .insert("second".into(), nyro_authn::key_digest("client-key"));
+    assert!(stored.compile().is_err());
+    assert_console_error(&stored, "duplicate client keys");
+}
+
+#[test]
+fn stored_routes_use_literal_values_and_share_the_local_identity() {
+    let mut stored = stored_gateway();
+    stored.providers.push(Provider {
+        id: "deepseek".into(),
+        api_key: "env.PROVIDER_KEY".into(),
+    });
+    stored.models.push(Model {
+        id: "deepseek/team/model".into(),
+        api_base: None,
+        api_key: None,
+    });
+    stored.mcps.push(Mcp {
+        id: "docs".into(),
+        url: "https://example.test/mcp".into(),
+        api_key: Some("env.MCP_KEY".into()),
+        allowed_tools: vec!["env.TOOL".into()],
+    });
+    let compiled = stored.compile().unwrap();
+    let subject = compiled.keys.authenticate("client-key").unwrap().id;
+    assert!(
+        compiled.llm.models["team/model"]
+            .subjects
+            .contains(&subject)
+    );
+    assert_eq!(
+        compiled.llm.providers["deepseek"].api_key.as_deref(),
+        Some("env.PROVIDER_KEY")
+    );
+    let service = &compiled.mcp.servers["docs"];
+    assert_eq!(service.subjects, [subject]);
+    assert_eq!(service.allowed_tools, ["env.TOOL"]);
+    assert_eq!(service.bearer_token.as_deref(), Some("env.MCP_KEY"));
+    for secret in ["env.MCP_KEY", "env.PROVIDER_KEY"] {
+        assert!(compiled.keys.authenticate(secret).is_err());
+    }
+    stored.mcps[0].url.push_str("?token=private-marker");
+    assert_console_error(&stored, "URL");
+    stored.mcps.clear();
+    stored.providers.clear();
+    assert!(stored.compile().is_err());
+}
+
+#[test]
+fn supplied_personal_keys_are_validated_before_hashing() {
+    for invalid in ["", "key with spaces", "key\n", "clé"] {
+        assert!(client_key_digest(invalid).is_err());
+    }
+    assert_eq!(
+        client_key_digest("env.CLIENT_KEY").unwrap(),
+        nyro_authn::key_digest("env.CLIENT_KEY"),
+    );
+}
+
+#[test]
+fn stored_size_limit_counts_the_entire_serialized_snapshot() {
+    let mut stored = stored_gateway();
+    stored.providers.push(Provider {
+        id: "deepseek".into(),
+        api_key: String::new(),
+    });
+    let overhead = serde_json::to_vec(&stored).unwrap().len();
+    stored.providers[0].api_key = "x".repeat(MAX_CONFIG_BYTES - overhead);
+    assert!(stored.check_size().is_ok());
+    assert!(stored.compile().is_ok());
+    stored
+        .keys
+        .insert("additional".into(), nyro_authn::key_digest("another"));
+    assert!(stored.check_size().is_err());
+    assert!(stored.compile().is_err());
+    assert_console_error(&stored, "size limit");
 }

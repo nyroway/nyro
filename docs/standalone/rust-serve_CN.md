@@ -2,6 +2,57 @@
 
 [English](rust-serve.md)
 
+## 个人 SQLite 网关
+
+运行 `openlynx` 或 `openlynx serve`，即可打开 `~/.openlynx/openlynx.db`。网关和本地 JSON 管理 API 共用 `127.0.0.1:19530`。使用 `--database PATH` 指定其他 SQLite 文件，使用 `--listen HOST:PORT` 修改监听地址。新库的模型列表为空，网关自动生成第一个客户端密钥。
+
+在另一个终端中领取默认客户端密钥。此时，创建数据库的进程应仍在运行。
+
+```sh
+curl -sS -X POST http://127.0.0.1:19530/console/api/v1/bootstrap-key
+```
+
+将响应 `{"id":"default","key":"…"}` 中的 `key` 保存到 LLM 和 MCP 客户端。明文只返回一次，再次调用返回 404。领取前给密钥改名时，领取结果会使用新 ID。轮换密钥、删除密钥或重启进程都会丢弃尚未领取的明文。需要新密钥时，向 `POST /console/api/v1/keys` 发送 `{"id":"desktop"}`，保存响应中的密钥。每个新密钥需要独立的 ID。SQLite 只保存客户端密钥的校验值。
+
+要添加模型，将以下内容保存为 `model.json`，填入上游端点和实际密钥。
+
+```json
+{
+  "id": "openlynx/my-chat",
+  "api_base": "https://llm.example.com/v1/chat/completions",
+  "api_key": "YOUR_UPSTREAM_KEY"
+}
+```
+
+```sh
+curl -sS http://127.0.0.1:19530/console/api/v1/models \
+  -H 'Content-Type: application/json' --data-binary @model.json
+```
+
+客户端现在可以使用已领取的密钥调用 `my-chat`。管理 API 默认允许本机免登录访问。连接来源必须是回环地址，请求中的主机必须是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。网页控制台将在后续阶段接入。
+
+从回环地址连接的反向代理也会被网关识别为本机。请只转发客户端需要的网关路径，例如 `/v1/`、`/v1beta/` 或 `/mcp/`，将 `/console/` 限于本机访问。
+
+### 管理资源
+
+`/console/api/v1/` 下提供 `providers`、`models`、`mcps` 和 `keys` 四个集合。
+
+| 相对 API 根路径的请求 | 结果 |
+|---|---|
+| `GET {kind}` | 返回资源数组 |
+| `POST {kind}` | 提交单个 JSON 资源对象创建资源，返回 201 |
+| `GET {kind}/{id}` | 读取一个资源，返回 200 |
+| `PUT {kind}/{id}` | 提交单个 JSON 资源对象替换资源，返回 200 |
+| `DELETE {kind}/{id}` | 删除资源，返回 204 |
+
+访问单个资源时，对配置中的完整 ID 进行 URL 编码。例如，`models/openlynx%2Fmy-chat` 对应上面创建的模型。SQLite 资源 ID 的 UTF-8 编码最长为 2048 字节。`.` 和 `..` 不能单独用作 ID。
+
+厂商、模型和 MCP 的字段与个人 YAML 配置相同。通过 API 设置的 `api_key` 按字面值保存，`env.MY_KEY` 也会作为实际密钥。读取时用 `has_api_key` 表示是否已配置上游密钥。PUT 省略 `api_key` 时保留原值，显式传 `null` 可以清除可选凭证，例如 MCP 的 Bearer token。读取客户端密钥只返回 `id`。删除最后一个客户端密钥会返回 409。
+
+自定义模型的上游 URL 含查询参数时，管理响应中的 `api_base` 只返回到路径部分，并标记 `has_url_query: true`。PUT 原样提交该 `api_base` 和标记会保留原查询参数。要替换或移除查询参数，省略标记并提交期望的完整 `api_base`。MCP 端点 URL 不接受查询参数。
+
+保存成功后，新请求立即使用已持久化的配置，在途请求按开始时的配置完成。校验失败时，数据库和当前生效的配置均保持原状。模型端点无效时，错误响应会说明原因，并隐藏凭证和查询参数值。
+
 ## 单模型快速启动
 
 设置环境变量 `DEEPSEEK_API_KEY` 后，运行以下命令，在前台启动网关。客户端的模型名填写 `deepseek-flash`。
@@ -18,7 +69,7 @@ openlynx --model my-chat --api-base https://llm.example.com/v1/messages
 
 快速模式读取厂商声明的环境变量。厂商未声明变量名时才使用 `OPENLYNX_API_KEY`，选中的变量必须有值。客户端使用 `~/.openlynx/client.key` 中的密钥，该文件由网关在首次使用时创建。快速模式与 YAML 模式共用模型和健康检查接口，默认监听 `127.0.0.1:19530`。可用 `--listen` 指定地址，按 Ctrl-C 停止。
 
-`serve` 子命令可以省略。每个进程从 `--model`、`--config` 或数据库中选择一个配置来源。完整启动参数见 `openlynx serve --help`。
+`serve` 子命令可以省略。个人模式的 `--model`、`--config` 和 `--database` 互斥。`--model` 与 `--config` 都只提供网关，控制台路径返回 404。完整启动参数见 `openlynx serve --help`。
 
 ## 内置厂商
 
@@ -83,7 +134,7 @@ mcps:
 | `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | SQLite + memory 同步 | 控制面和数据面 |
 | `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP 完整快照 | 远程数据面 |
 
-使用数据库的 `serve` 通过 `--enable-proxy` 或 `NYRO_ENABLE_PROXY=true` 开启代理监听。新数据库以合法空资源启动，无需种子文件或发布操作。旧草稿／快照数据库和旧资源文件格式不兼容，会被拒绝；应使用新的独立数据库。已发布桌面／服务端数据库不受影响，也不自动迁移。
+同时指定 `--admin-token-file` 与 `--database` 或 `--postgres-url-file` 会启动资源控制面。通过 `--enable-proxy` 或 `NYRO_ENABLE_PROXY=true` 开启代理监听。新数据库以合法空资源启动，无需种子文件或发布操作。资源控制面要求专用数据库，会拒绝个人 SQLite 数据库、旧草稿／快照数据库及旧资源文件格式。已发布的桌面应用和服务端使用各自的数据库。
 
 ## 启动
 
@@ -138,6 +189,6 @@ openlynx serve --database ./control.db --admin-token-file ./admin.token \
 
 ## 本地验证
 
-运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 和 `cargo build -p nyro --bin openlynx` 后，可用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式到本地模拟上游的请求。使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 和 `cargo build -p nyro --bin openlynx` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
 
 PostgreSQL 集成测试需要通过 `NYRO_TEST_CONTROL_POSTGRES_URL` 明确指定一个空的临时数据库，再运行 `cargo test -p nyro-control --test resources postgres_resources -- --ignored`。测试会在该库保留测试资源；没有明确的数据库设置时不会执行。

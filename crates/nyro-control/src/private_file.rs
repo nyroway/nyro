@@ -70,7 +70,7 @@ fn with_user_sid<T>(f: impl FnOnce(PSID) -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-pub(super) fn create_private(path: &Path) -> io::Result<File> {
+pub fn create_private(path: &Path) -> io::Result<File> {
     let name: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: all strings are NUL-terminated. Both allocated buffers live through CreateFileW.
     with_user_sid(|sid| unsafe {
@@ -114,11 +114,11 @@ pub(super) fn create_private(path: &Path) -> io::Result<File> {
     })
 }
 
-pub(super) fn check_private(file: &File) -> io::Result<()> {
+pub fn check_private(file: &File) -> io::Result<()> {
     let denied = || {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "client key requires an owner-only ACL",
+            "file requires an owner-only ACL",
         )
     };
     if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

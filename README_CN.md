@@ -43,7 +43,9 @@ Claude Code · Codex CLI · Gemini CLI · OpenCode
 
 Nyro 同时提供 **桌面应用**（macOS / Windows / Linux）和 **独立服务端二进制**，适用于无头部署与自托管场景。
 
-通过 `cargo build -p nyro --bin openlynx` 构建实验性个人网关。设置 `DEEPSEEK_API_KEY` 后，运行 `openlynx --model deepseek/deepseek-flash` 即可在 `127.0.0.1:19530` 提供一个模型。使用 `openlynx --config gateway.yaml` 可在同一端口提供模型和 MCP 工具，两者共用客户端密钥。[启动与客户端密钥](docs/standalone/rust-serve_CN.md#单模型快速启动) · [内置厂商](docs/standalone/rust-serve_CN.md#内置厂商) · [YAML 示例](docs/standalone/openlynx.yaml)
+通过 `cargo build -p nyro --bin openlynx` 构建实验性个人网关，再运行 `./target/debug/openlynx`。网关打开 `~/.openlynx/openlynx.db`，在 `127.0.0.1:19530` 同时提供网关和本地管理 API。首次启动时，调用 `POST /console/api/v1/bootstrap-key` 领取客户端密钥。[个人 SQLite 网关](docs/standalone/rust-serve_CN.md#个人-sqlite-网关)
+
+要使用 YAML 配置，运行 `openlynx --config gateway.yaml`。只需一个模型时，设置 `DEEPSEEK_API_KEY` 后运行 `openlynx --model deepseek/deepseek-flash`。[单模型快速启动](docs/standalone/rust-serve_CN.md#单模型快速启动) · [内置厂商](docs/standalone/rust-serve_CN.md#内置厂商) · [YAML 示例](docs/standalone/openlynx.yaml)
 
 资源配置版网关通过 `openlynx proxy --config resources.yaml` 提供 LLM 和 MCP 服务。[Rust 文件配置代理指南](docs/standalone/rust-proxy_CN.md)
 

@@ -3,6 +3,7 @@ mod client_key;
 mod control;
 mod gateway;
 mod http;
+mod personal;
 mod serve;
 
 use clap::{Parser, Subcommand};
@@ -11,7 +12,8 @@ use std::ffi::OsString;
 #[derive(Parser)]
 #[command(
     name = env!("CARGO_BIN_NAME"), version, about,
-    after_help = "The serve command is optional for --model, --config and --database. Run 'openlynx serve --help' for startup options."
+    override_usage = "openlynx [serve] [OPTIONS]\n       openlynx proxy [OPTIONS]",
+    after_help = "Run 'openlynx' to start the personal SQLite gateway. See 'openlynx serve --help' for database, YAML and single-model options."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -37,7 +39,7 @@ impl Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Serve one model or a YAML gateway, or start a database-backed control plane.
+    /// Start the personal SQLite gateway, serve a YAML file or serve one model.
     Serve(serve::Options),
     /// Run the data plane from a startup file or a remote control plane.
     Proxy(serve::ProxyOptions),

@@ -54,13 +54,18 @@ pub enum AuthenticationError {
 }
 
 struct KeyState {
-    id: String,
+    subject: String,
     enabled: bool,
     expires_at: Option<u64>,
 }
 
 pub struct KeyAuth {
     identities: HashMap<[u8; 32], KeyState>,
+}
+
+/// SHA-256 verifier for an API key, shared by key storage and authentication.
+pub fn key_digest(secret: &str) -> [u8; 32] {
+    Sha256::digest(secret.as_bytes()).into()
 }
 
 impl KeyAuth {
@@ -70,33 +75,49 @@ impl KeyAuth {
 
     /// Several independently named credentials may resolve to one consumer identity.
     pub fn for_subjects(keys: Vec<(String, KeyCredential)>) -> Result<Self, AuthenticationError> {
+        Self::from_verifiers(keys.into_iter().map(|(subject, key)| {
+            (
+                key.id,
+                key_digest(&key.secret),
+                KeyState {
+                    subject,
+                    enabled: key.enabled,
+                    expires_at: key.expires_at,
+                },
+            )
+        }))
+    }
+
+    /// Load persisted verifiers for independently named, non-expiring keys of one subject.
+    pub fn for_digests(
+        subject: &str,
+        keys: Vec<(String, [u8; 32])>,
+    ) -> Result<Self, AuthenticationError> {
+        Self::from_verifiers(keys.into_iter().map(|(id, digest)| {
+            (
+                id,
+                digest,
+                KeyState {
+                    subject: subject.to_owned(),
+                    enabled: true,
+                    expires_at: None,
+                },
+            )
+        }))
+    }
+
+    fn from_verifiers(
+        keys: impl ExactSizeIterator<Item = (String, [u8; 32], KeyState)>,
+    ) -> Result<Self, AuthenticationError> {
         let mut ids = HashSet::with_capacity(keys.len());
         let mut identities = HashMap::with_capacity(keys.len());
-
-        for (
-            subject,
-            KeyCredential {
-                id,
-                secret,
-                enabled,
-                expires_at,
-            },
-        ) in keys
-        {
-            if subject.is_empty() || id.is_empty() || secret.is_empty() || !ids.insert(id.clone()) {
-                return Err(AuthenticationError::InvalidKeyCredential);
-            }
-            let hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
-            if identities
-                .insert(
-                    hash,
-                    KeyState {
-                        id: subject,
-                        enabled,
-                        expires_at,
-                    },
-                )
-                .is_some()
+        let empty_digest = key_digest("");
+        for (id, digest, state) in keys {
+            if state.subject.is_empty()
+                || id.is_empty()
+                || digest == empty_digest
+                || !ids.insert(id)
+                || identities.insert(digest, state).is_some()
             {
                 return Err(AuthenticationError::InvalidKeyCredential);
             }
@@ -118,10 +139,9 @@ impl KeyAuth {
         secret: &str,
         now: SystemTime,
     ) -> Result<Identity, AuthenticationError> {
-        let hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
         let key = self
             .identities
-            .get(&hash)
+            .get(&key_digest(secret))
             .ok_or(AuthenticationError::AuthenticationFailed)?;
         if !key.enabled
             || key.expires_at.is_some_and(|expiry| {
@@ -131,7 +151,9 @@ impl KeyAuth {
         {
             return Err(AuthenticationError::AuthenticationFailed);
         }
-        Ok(Identity { id: key.id.clone() })
+        Ok(Identity {
+            id: key.subject.clone(),
+        })
     }
 }
 
@@ -144,6 +166,23 @@ impl Authenticator for KeyAuth {
 #[cfg(test)]
 mod tests {
     use super::{KeyAuth, KeyCredential};
+
+    #[test]
+    fn a_stored_sha256_verifier_authenticates_only_the_plaintext_key() {
+        // SHA-256("abc"), independent of the implementation used when saving the key.
+        let digest = [
+            0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+            0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+            0xf2, 0x00, 0x15, 0xad,
+        ];
+        assert_eq!(super::key_digest("abc"), digest);
+        let keys = KeyAuth::for_digests("user", vec![("key-1".into(), digest)]).unwrap();
+        assert_eq!(keys.authenticate("abc").unwrap().id, "user");
+        assert!(
+            keys.authenticate("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+                .is_err()
+        );
+    }
 
     #[test]
     fn rotated_credentials_resolve_to_the_same_consumer() {

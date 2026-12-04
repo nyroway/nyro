@@ -1,11 +1,14 @@
 //! Personal gateway resources. Only the YAML loader interprets environment references.
 use crate::compile::Compiled;
 use anyhow::{Context, Result, bail, ensure};
-use nyro_authn::{KeyAuth, KeyCredential};
+use nyro_authn::KeyAuth;
 use nyro_llm::{config as llm, runtime::Policies};
 use nyro_mcp::config as mcp;
-use serde::Deserialize;
-use std::collections::BTreeSet;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const LOCAL_SUBJECT: &str = "local";
@@ -24,28 +27,37 @@ pub struct Config {
     keys: Vec<ClientKey>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Provider {
-    id: String,
-    api_key: String,
+pub struct Provider {
+    pub id: String,
+    pub api_key: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Model {
-    id: String,
-    api_base: Option<String>,
-    api_key: Option<String>,
+pub struct Model {
+    pub id: String,
+    pub api_base: Option<String>,
+    pub api_key: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Mcp {
-    id: String,
-    url: String,
-    api_key: Option<String>,
-    allowed_tools: Vec<String>,
+pub struct Mcp {
+    pub id: String,
+    pub url: String,
+    pub api_key: Option<String>,
+    pub allowed_tools: Vec<String>,
+}
+
+/// Private database snapshot. Resource values are literal and client keys are SHA-256 verifiers.
+#[derive(Clone, Default, Serialize)]
+pub struct StoredConfig {
+    pub providers: Vec<Provider>,
+    pub models: Vec<Model>,
+    pub mcps: Vec<Mcp>,
+    pub keys: BTreeMap<String, [u8; 32]>,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +66,10 @@ struct ClientKey {
     id: String,
     key: String,
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("duplicate public model name: {0}")]
+struct DuplicateModelName(String);
 
 impl Config {
     /// Build the same resources as a one-model YAML file, using the catalog's credential variable.
@@ -137,131 +153,230 @@ impl Config {
             !self.models.is_empty() || !self.mcps.is_empty(),
             "at least one model or MCP service is required"
         );
-        let mut config = llm::Config::default();
-        for provider in self.providers {
-            let definition =
-                nyro_provider::find(&provider.id).context("unknown built-in provider")?;
-            ensure!(
-                !config.providers.contains_key(&provider.id),
-                "duplicate provider ID"
-            );
-            config.providers.insert(
-                provider.id,
-                upstream(
-                    definition.endpoints,
-                    provider.api_key,
-                    Some(definition.auth),
-                )?,
-            );
-        }
-        for model in self.models {
-            let (namespace, name) = model_id(&model.id)?;
-            ensure!(
-                !config.models.contains_key(name),
-                "duplicate public model name: {name}"
-            );
-            let binding = if namespace == "openlynx" {
-                let url = model.api_base.context("custom model requires api_base")?;
-                let key = model.api_key.context("custom model requires api_key")?;
-                let binding = format!("model/{name}");
-                config
-                    .providers
-                    .insert(binding.clone(), upstream(&[&url], key, None)?);
-                binding
-            } else {
-                ensure!(
-                    model.api_base.is_none() && model.api_key.is_none(),
-                    "configure built-in provider credentials under providers"
-                );
-                ensure!(
-                    config.providers.contains_key(namespace),
-                    "model references an undeclared provider"
-                );
-                namespace.to_owned()
-            };
-            let workloads: BTreeSet<_> = config.providers[&binding]
-                .endpoints
-                .iter()
-                .map(llm::EndpointPath::workload)
-                .collect();
-            config.models.insert(
-                name.into(),
-                llm::Model {
-                    strategy: Default::default(),
-                    backends: vec![llm::Backend {
-                        id: binding.clone(),
-                        provider: binding,
-                        upstream_model: name.into(),
-                        weight: 1,
-                        priority: 0,
-                    }],
-                    max_attempts: 1,
-                    health: None,
-                    workloads: workloads.into_iter().collect(),
-                    allow_anonymous: false,
-                    subjects: BTreeSet::from([LOCAL_SUBJECT.into()]),
-                },
-            );
-        }
-        config.validate()?;
-        let mut mcp = mcp::Config::default();
-        for service in self.mcps {
-            ensure!(
-                !mcp.servers.contains_key(&service.id),
-                "duplicate MCP service ID"
-            );
-            mcp.servers.insert(
-                service.id,
-                mcp::Server {
-                    transport: mcp::Transport::Http,
-                    url: service.url,
-                    bearer_token: service.api_key,
-                    auth: None,
-                    subjects: vec![LOCAL_SUBJECT.into()],
-                    allowed_tools: service.allowed_tools,
-                },
-            );
-        }
-        mcp.validate()?;
-        let mut keys = self.keys;
-        if keys.is_empty() {
-            keys.push(ClientKey {
-                id: "default".into(),
-                key: default_key()?,
-            });
-        }
-        let credentials = keys
-            .into_iter()
-            .map(|entry| {
-                ensure!(
-                    !entry.id.trim().is_empty()
-                        && !entry.key.is_empty()
-                        && entry.key.bytes().all(|b| b.is_ascii_graphic()),
-                    "invalid client key"
-                );
-                Ok((
-                    LOCAL_SUBJECT.into(),
-                    KeyCredential {
-                        id: entry.id,
-                        secret: entry.key,
-                        enabled: true,
-                        expires_at: None,
-                    },
-                ))
-            })
-            .collect::<Result<_>>()?;
-        Ok(Compiled {
-            llm: config,
-            keys: KeyAuth::for_subjects(credentials).context("invalid or duplicate client keys")?,
-            llm_policies: Policies {
-                require_client_key: true,
-                ..Default::default()
-            },
-            options: Default::default(),
-            mcp,
-            mcp_policies: Default::default(),
+        compile_resources(&self.providers, &self.models, &self.mcps, || {
+            let mut keys = self.keys;
+            if keys.is_empty() {
+                keys.push(ClientKey {
+                    id: "default".into(),
+                    key: default_key()?,
+                });
+            }
+            let digests = keys
+                .into_iter()
+                .map(|entry| Ok((entry.id, client_key_digest(&entry.key)?)))
+                .collect::<Result<_>>()?;
+            compile_keys(digests)
         })
     }
+}
+
+impl StoredConfig {
+    /// Bound the compact JSON representation, including all key IDs and verifier bytes.
+    pub fn check_size(&self) -> Result<()> {
+        serde_json::to_writer(SizeBudget(MAX_CONFIG_BYTES), self)
+            .context("stored configuration exceeds size limit")
+    }
+
+    pub fn compile(&self) -> Result<Compiled> {
+        self.check_size()?;
+        let mut ids = self
+            .providers
+            .iter()
+            .map(|p| &p.id)
+            .chain(self.models.iter().map(|m| &m.id))
+            .chain(self.mcps.iter().map(|m| &m.id))
+            .chain(self.keys.keys());
+        ensure!(
+            ids.all(|id| (1..=2048).contains(&id.len())
+                && !matches!(id.as_str(), "." | "..")
+                && !id.chars().any(char::is_control)),
+            "Resource id must be URL-addressable and at most 2048 bytes."
+        );
+        compile_resources(&self.providers, &self.models, &self.mcps, || {
+            compile_keys(
+                self.keys
+                    .iter()
+                    .map(|(id, &digest)| (id.clone(), digest))
+                    .collect(),
+            )
+        })
+    }
+
+    /// Compile a proposed edit, returning only static validation messages safe for an API response.
+    pub fn compile_for_console(&self) -> Result<Compiled, &'static str> {
+        self.compile().map_err(|error| {
+            // Formatted errors can include submitted identifiers and upstream URLs.
+            if let Some(&message) = error.downcast_ref::<&'static str>() {
+                return message;
+            }
+            if error.is::<DuplicateModelName>() {
+                return "duplicate public model name";
+            }
+            if error.is::<llm::InvalidEndpoint>() {
+                return "api_base must be a complete HTTP(S) URL for a supported model endpoint";
+            }
+            if let Some(mcp::ConfigError(message)) = error.downcast_ref::<mcp::ConfigError>() {
+                return *message;
+            }
+            match error.downcast_ref::<llm::ConfigError>() {
+                Some(llm::ConfigError::InvalidGeminiModel { .. }) => {
+                    "invalid Gemini upstream model name"
+                }
+                Some(llm::ConfigError::InvalidProviderKeyCredential { .. }) => {
+                    "invalid upstream api_key"
+                }
+                Some(
+                    llm::ConfigError::InvalidProviderUrl { .. }
+                    | llm::ConfigError::InvalidProviderApi { .. },
+                ) => "invalid or unsupported api_base",
+                _ => "invalid model or provider configuration",
+            }
+        })
+    }
+}
+
+struct SizeBudget(usize);
+
+impl io::Write for SizeBudget {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(buf.len())
+            .ok_or(io::ErrorKind::FileTooLarge)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Validate a supplied personal client key before discarding its plaintext.
+pub fn client_key_digest(key: &str) -> Result<[u8; 32]> {
+    ensure!(
+        !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
+        "invalid client key"
+    );
+    Ok(nyro_authn::key_digest(key))
+}
+
+fn compile_keys(keys: Vec<(String, [u8; 32])>) -> Result<KeyAuth> {
+    ensure!(!keys.is_empty(), "at least one client key is required");
+    ensure!(
+        keys.iter().all(|(id, _)| !id.trim().is_empty()),
+        "invalid client key"
+    );
+    KeyAuth::for_digests(LOCAL_SUBJECT, keys).context("invalid or duplicate client keys")
+}
+
+fn compile_resources(
+    providers: &[Provider],
+    models: &[Model],
+    mcps: &[Mcp],
+    keys: impl FnOnce() -> Result<KeyAuth>,
+) -> Result<Compiled> {
+    let mut config = llm::Config::default();
+    for provider in providers {
+        let definition = nyro_provider::find(&provider.id).context("unknown built-in provider")?;
+        ensure!(
+            !config.providers.contains_key(&provider.id),
+            "duplicate provider ID"
+        );
+        config.providers.insert(
+            provider.id.clone(),
+            upstream(
+                definition.endpoints,
+                &provider.api_key,
+                Some(definition.auth),
+            )?,
+        );
+    }
+    for model in models {
+        let (namespace, name) = model_id(&model.id)?;
+        ensure!(
+            !config.models.contains_key(name),
+            DuplicateModelName(name.to_owned())
+        );
+        let binding = if namespace == "openlynx" {
+            let url = model
+                .api_base
+                .as_deref()
+                .context("custom model requires api_base")?;
+            let key = model
+                .api_key
+                .as_deref()
+                .context("custom model requires api_key")?;
+            let binding = format!("model/{name}");
+            config
+                .providers
+                .insert(binding.clone(), upstream(&[url], key, None)?);
+            binding
+        } else {
+            ensure!(
+                model.api_base.is_none() && model.api_key.is_none(),
+                "configure built-in provider credentials under providers"
+            );
+            ensure!(
+                config.providers.contains_key(namespace),
+                "model references an undeclared provider"
+            );
+            namespace.to_owned()
+        };
+        let workloads: BTreeSet<_> = config.providers[&binding]
+            .endpoints
+            .iter()
+            .map(llm::EndpointPath::workload)
+            .collect();
+        config.models.insert(
+            name.into(),
+            llm::Model {
+                strategy: Default::default(),
+                backends: vec![llm::Backend {
+                    id: binding.clone(),
+                    provider: binding,
+                    upstream_model: name.into(),
+                    weight: 1,
+                    priority: 0,
+                }],
+                max_attempts: 1,
+                health: None,
+                workloads: workloads.into_iter().collect(),
+                allow_anonymous: false,
+                subjects: BTreeSet::from([LOCAL_SUBJECT.into()]),
+            },
+        );
+    }
+    config.validate()?;
+    let mut mcp = mcp::Config::default();
+    for service in mcps {
+        ensure!(
+            !mcp.servers.contains_key(&service.id),
+            "duplicate MCP service ID"
+        );
+        mcp.servers.insert(
+            service.id.clone(),
+            mcp::Server {
+                transport: mcp::Transport::Http,
+                url: service.url.clone(),
+                bearer_token: service.api_key.clone(),
+                auth: None,
+                subjects: vec![LOCAL_SUBJECT.into()],
+                allowed_tools: service.allowed_tools.clone(),
+            },
+        );
+    }
+    mcp.validate()?;
+    Ok(Compiled {
+        llm: config,
+        keys: keys()?,
+        llm_policies: Policies {
+            require_client_key: true,
+            ..Default::default()
+        },
+        options: Default::default(),
+        mcp,
+        mcp_policies: Default::default(),
+    })
 }
 
 fn model_id(id: &str) -> Result<(&str, &str)> {
@@ -284,7 +399,7 @@ fn required_env(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Resu
 
 fn upstream(
     urls: &[&str],
-    key: String,
+    key: &str,
     catalog_auth: Option<nyro_provider::Auth>,
 ) -> Result<llm::Provider> {
     ensure!(
@@ -319,11 +434,11 @@ fn upstream(
                     location: Location::Header,
                     name: "authorization".into(),
                     prefix: Some("Bearer".into()),
-                    secret: key,
+                    secret: key.to_owned(),
                 }),
             )
         }
-        _ => (Some(key), None),
+        _ => (Some(key.to_owned()), None),
     };
     Ok(llm::Provider {
         kind,
