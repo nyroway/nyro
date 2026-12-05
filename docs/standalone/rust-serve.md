@@ -64,7 +64,7 @@ Both commands use the existing `~/.openlynx/openlynx.db`. Add `--database PATH` 
 
 ### Managing resources
 
-`GET /console/api/v1/provider-catalog` lists built-in provider IDs, display names and suggested model names from the offline catalog. You may enter other model names. To rotate a client key, send `{"id":"desktop","rotate":true}` to `PUT /console/api/v1/keys/desktop`. The old key immediately stops authorizing new requests. Copy the replacement from **Keys** or read it via `POST /console/api/v1/key-secret`.
+To rotate a client key, send `{"id":"desktop","rotate":true}` to `PUT /console/api/v1/keys/desktop`. The old key immediately stops authorizing new requests. Copy the replacement from **Keys** or read it via `POST /console/api/v1/key-secret`.
 
 Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and `keys`.
 
@@ -83,6 +83,12 @@ Requests use the same provider, model and MCP fields as personal YAML. SQLite ta
 When a custom model endpoint contains a query string, management responses return the `api_base` up to the path and set `has_url_query: true`. To preserve the stored query, send that same `api_base` and flag back on PUT. To replace or remove the query, omit the flag and supply the full desired `api_base`. MCP endpoint URLs reject query strings.
 
 A successful save persists the resource and activates it for new requests. In-flight requests finish with the configuration they started with. A validation error leaves both the database and the active configuration intact. For an invalid model endpoint, the error identifies the problem and omits credentials and query values.
+
+### Model suggestions
+
+Open **Models → Providers → Refresh catalog** to fetch current model IDs for Anthropic, DeepSeek, Google, OpenAI and OpenRouter. Only this action contacts models.dev. After validation, the gateway saves the suggestions in its personal SQLite database. The model form also accepts a model name you enter yourself. Configured models, credentials and upstream routing are managed separately. [models.dev catalog API](https://models.dev/api.json)
+
+`GET /console/api/v1/provider-catalog` reads the local suggestions. Startup and browsing work offline using the last valid cache, or the bundled list if the cache is missing or invalid. Send a bodyless `POST /console/api/v1/provider-catalog/refresh` to refresh. Both endpoints return an array of `{id, name, models}` on success and require a session when a console password is set. An unavailable or incomplete feed returns 502 and preserves the last valid catalog. A concurrent refresh returns 409.
 
 ### Request history and settings
 

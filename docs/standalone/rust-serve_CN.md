@@ -64,7 +64,7 @@ openlynx console passwd --clear  # 移除密码，恢复本机免登录
 
 ### 管理资源
 
-`GET /console/api/v1/provider-catalog` 返回离线目录中的内置厂商 ID、显示名称和建议模型名，用户也可以填写其他模型名。向 `PUT /console/api/v1/keys/desktop` 发送 `{"id":"desktop","rotate":true}` 即可轮换密钥。旧密钥会立即停止授权新请求。新密钥可在 **密钥** 页复制，或通过 `POST /console/api/v1/key-secret` 读取。
+向 `PUT /console/api/v1/keys/desktop` 发送 `{"id":"desktop","rotate":true}` 即可轮换密钥。旧密钥会立即停止授权新请求。新密钥可在 **密钥** 页复制，或通过 `POST /console/api/v1/key-secret` 读取。
 
 `/console/api/v1/` 下提供 `providers`、`models`、`mcps` 和 `keys` 四个集合。
 
@@ -83,6 +83,12 @@ openlynx console passwd --clear  # 移除密码，恢复本机免登录
 自定义模型的上游 URL 含查询参数时，管理响应中的 `api_base` 只返回到路径部分，并标记 `has_url_query: true`。PUT 原样提交该 `api_base` 和标记会保留原查询参数。要替换或移除查询参数，省略标记并提交期望的完整 `api_base`。MCP 端点 URL 不接受查询参数。
 
 保存成功后，新请求立即使用已持久化的配置，在途请求按开始时的配置完成。校验失败时，数据库和当前生效的配置均保持原状。模型端点无效时，错误响应会说明原因，并隐藏凭证和查询参数值。
+
+### 模型建议
+
+在 **模型 → 厂商** 中点击 **刷新目录**，即可获取 Anthropic、DeepSeek、Google、OpenAI 和 OpenRouter 的最新模型 ID。只有主动刷新才会访问 models.dev。校验通过后，网关将建议列表保存到个人 SQLite 数据库中。添加模型时也可以手动填写名称。已配置的模型、凭证和上游路由独立管理。[models.dev 目录接口](https://models.dev/api.json)
+
+`GET /console/api/v1/provider-catalog` 读取本地建议。启动网关和浏览页面都支持离线使用，优先读取上一次有效缓存，缓存缺失或内容无效时使用内置列表。发送无请求体的 `POST /console/api/v1/provider-catalog/refresh` 可手动刷新。两个接口成功时均返回 `{id, name, models}` 对象数组，启用控制台密码后均需登录。上游不可用或数据不完整时返回 502，保留原目录。同时发起第二次刷新会返回 409。
 
 ### 请求日志与设置
 

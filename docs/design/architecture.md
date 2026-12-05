@@ -77,7 +77,7 @@ flowchart TD
 | `openlynx serve --admin-token-file …` 并指定 `--database …` 或 `--postgres-url-file …` | 资源控制面，SQLite/Postgres 保存资源 |
 | 在上述资源控制面命令中添加 `--enable-proxy` | 启动内嵌数据面，通过 memory 同步配置 |
 
-个人网关的三种模式共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认监听 `127.0.0.1:19530`。SQLite 可用空模型列表启动，通过 `/console/api/v1/` 在线配置资源。根二进制嵌入 `webui-new/` 构建的个人控制台，在 `/console/` 提供概览、模型、MCP、密钥、日志和设置，与管理 API 共用本机访问检查。启用控制台密码后，管理操作还需要当前进程签发的浏览器会话。`nyro-control` 将密码哈希保存在 SQLite 的 `settings` 表中，终端可在网关停服后直接维护同一文件。模型页从 `nyro-provider` 的离线目录读取内置厂商和模型建议。YAML 和单模型模式在启动时读取配置，控制台路径返回 404。
+个人网关的三种模式共用 `nyro-config` 配置编译、客户端认证和 HTTP 服务，默认监听 `127.0.0.1:19530`。SQLite 可用空模型列表启动，通过 `/console/api/v1/` 在线配置资源。根二进制嵌入 `webui-new/` 构建的个人控制台，在 `/console/` 提供概览、模型、MCP、密钥、日志和设置，与管理 API 共用本机访问检查。启用控制台密码后，管理操作还需要当前进程签发的浏览器会话。`nyro-control` 将密码哈希保存在 SQLite 的 `settings` 表中，终端可在网关停服后直接维护同一文件。模型页优先读取 `settings.provider_catalog` 中的模型建议，缓存缺失或无效时由 `nyro-provider` 提供内置列表。用户手动刷新时，控制台后端从 models.dev 获取目录，`nyro-provider` 提取已支持厂商的模型 ID，`nyro-control` 保存通过校验的结果。运行配置和请求路由继续使用本地厂商定义。YAML 和单模型模式在启动时读取配置，控制台路径返回 404。
 
 `upstreams` 是连接和选择池，`models` 与 `mcps` 是公开业务资源，`consumers` 是调用身份。LLM 模型 ID 是请求中的逻辑模型名；MCP ID 决定 `/mcp/{id}`。显示 `name` 与公开 ID 分离。上游目标模型名属于 target。出站认证与 Consumer 凭证分离。
 

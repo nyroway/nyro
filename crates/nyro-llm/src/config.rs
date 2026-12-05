@@ -8,7 +8,7 @@ use std::{
 use thiserror::Error;
 
 mod endpoint;
-pub use endpoint::{EndpointPath, InvalidEndpoint};
+pub use endpoint::{EndpointPath, InvalidEndpoint, valid_gemini_upstream_model};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -409,19 +409,14 @@ impl Config {
                 if !model.workloads.iter().copied().all(supports) {
                     return Err(ConfigError::UnsupportedWorkload { model: id.clone() });
                 }
-                if (provider.endpoints.is_empty() && kind == ProviderKind::Gemini)
+                let needs_gemini_name = (provider.endpoints.is_empty()
+                    && kind == ProviderKind::Gemini)
                     || provider
                         .endpoints
                         .iter()
-                        .any(EndpointPath::uses_backend_model)
-                {
-                    let name = backend
-                        .upstream_model
-                        .strip_prefix("models/")
-                        .unwrap_or(&backend.upstream_model);
-                    if !endpoint::valid_gemini_model(name) {
-                        return Err(ConfigError::InvalidGeminiModel { model: id.clone() });
-                    }
+                        .any(EndpointPath::uses_backend_model);
+                if needs_gemini_name && !valid_gemini_upstream_model(&backend.upstream_model) {
+                    return Err(ConfigError::InvalidGeminiModel { model: id.clone() });
                 }
             }
             if total_weight == 0 {

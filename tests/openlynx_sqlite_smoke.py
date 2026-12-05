@@ -53,6 +53,7 @@ def check_console(listen):
         assert request_http(listen, "GET", path, headers={"Host": "foreign.invalid"})[0] == 403
     status, mime, _ = request_http(listen, "GET", "/console/api/v1/logs?kind=unknown")
     assert status == 400 and "application/json" in mime
+    assert request_http(listen, "GET", "/console/api/v1/provider-catalog/refresh")[0] == 405
 
 
 class LocalUpstream(Upstream):
@@ -146,6 +147,7 @@ def exercise_password(root):
         assert api("GET", "session") == {"password_set": True, "authenticated": False}
         for method, resource, body in [
                 ("GET", "models", None), ("GET", "logs/summary", None), ("GET", "provider-catalog", None),
+                ("POST", "provider-catalog/refresh", None),
                 ("POST", "key-secret", {"id": "default"}), ("PUT", "settings", {"log_retention_days": 42}),
                 ("DELETE", "keys/default", None), ("PUT", "password", {"new_password": "ignored"})]:
             assert api(method, resource, body, expect=401)["error"]["code"] == "login_required"
@@ -225,7 +227,7 @@ def exercise(root, upstream):
         assert admin("GET", "logs") == []
         assert admin("GET", "settings") == {"log_retention_days": 7}
         assert admin("PUT", "settings", {"log_retention_days": 14}) == {"log_retention_days": 14}
-        for invalid in ({"log_retention_days": 0}, {"console_password_hash": "private"}):
+        for invalid in ({"log_retention_days": 0}, {"console_password_hash": "private"}, {"provider_catalog": "[]"}):
             admin("PUT", "settings", invalid, expect=400)
         for query in ("kind=other", "before=0", "limit=0", "limit=201"):
             admin("GET", "logs?" + query, expect=400)
@@ -233,6 +235,7 @@ def exercise(root, upstream):
                         {"Origin": "http://127.0.0.1:1"}):
             admin("GET", "keys", headers=headers, expect=CLIENT_ERROR)
             reveal("default", headers=headers, expect=403)
+            admin("POST", "provider-catalog/refresh", headers=headers, expect=403)
         first = reveal("default", headers={"Origin": "http://" + address})
         assert first["id"] == "default" and first["key"]
         default_key = first["key"]
@@ -328,7 +331,7 @@ def exercise(root, upstream):
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert tables - {"sqlite_sequence"} == {"providers", "models", "mcps", "keys", "logs", "settings"}
         assert connection.execute("PRAGMA application_id").fetchone()[0] == 0x4F4C5958
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert dict(connection.execute("SELECT id, secret FROM keys")) == {"default": default_key, "desktop": client}
 
     # A different home makes ignoring the explicit database path observable.
@@ -387,6 +390,7 @@ def exercise(root, upstream):
             admin("GET", "logs", expect=404)
             admin("GET", "settings", expect=404)
             admin("GET", "session", expect=404)
+            admin("POST", "provider-catalog/refresh", expect=404)
             reveal("default", expect=404)
             models(default_key, expect=401)
             file_key = (db.parent / "client.key").read_text().strip()

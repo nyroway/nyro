@@ -1,5 +1,6 @@
 use nyro_config::gateway::{
-    Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, validate_client_key,
+    Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, accepts_catalog_model,
+    validate_client_key,
 };
 
 const CUSTOM: &str =
@@ -371,6 +372,39 @@ fn stored_gateway() -> StoredConfig {
     StoredConfig {
         keys: [("first".into(), "client-key".into())].into(),
         ..Default::default()
+    }
+}
+
+#[test]
+fn catalog_suggestions_fit_the_configured_provider_and_console_resource_id() {
+    // 11 bytes for "openrouter/" plus 679 three-byte characters equals 2048.
+    let exact_limit = "界".repeat(679);
+    let over_limit = format!("{exact_limit}x");
+    for (provider, model, expected) in [
+        ("google", "gemini-2.5-flash", true),
+        ("google", "models/gemini-2.5-flash", true),
+        ("google", "team/gemini", false),
+        ("google", "models/models/gemini", false),
+        ("openrouter", "~team/内测 v1:free", true),
+        ("openrouter", exact_limit.as_str(), true),
+        ("openrouter", over_limit.as_str(), false),
+    ] {
+        assert_eq!(
+            accepts_catalog_model(provider, model),
+            expected,
+            "{provider}/{model}"
+        );
+        let mut stored = stored_gateway();
+        stored.providers.push(Provider {
+            id: provider.into(),
+            api_key: "upstream-key".into(),
+        });
+        stored.models.push(Model {
+            id: format!("{provider}/{model}"),
+            api_base: None,
+            api_key: None,
+        });
+        assert_eq!(stored.compile().is_ok(), expected, "{provider}/{model}");
     }
 }
 

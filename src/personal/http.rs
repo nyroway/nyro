@@ -1,4 +1,4 @@
-use super::{Console, session};
+use super::{Console, catalog, session};
 use axum::{
     Json, Router,
     extract::{
@@ -117,12 +117,6 @@ async fn remove(
     console.mutate(Kind::parse(&kind)?, Some(id), None).await?;
     Ok(StatusCode::NO_CONTENT)
 }
-async fn provider_catalog() -> Json<Vec<Value>> {
-    Json(nyro_provider::PROVIDERS.iter().map(|provider| {
-        json!({ "id": provider.id, "name": provider.name, "models": provider.models })
-    }).collect())
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KeyId {
@@ -223,7 +217,8 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
         .route("/logs", get(request_logs))
         .route("/logs/summary", get(log_summary))
         .route("/settings", get(settings).put(save_settings))
-        .route("/provider-catalog", get(provider_catalog))
+        .route("/provider-catalog", get(catalog::current))
+        .route("/provider-catalog/refresh", post(catalog::refresh))
         .route("/key-secret", post(key_secret))
         .route(
             "/password",

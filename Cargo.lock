@@ -2988,6 +2988,7 @@ dependencies = [
  "nyro-provider",
  "nyro-sync",
  "rand 0.8.6",
+ "reqwest 0.12.28",
  "rpassword",
  "rust-embed",
  "rustix",
@@ -3198,6 +3199,11 @@ dependencies = [
 [[package]]
 name = "nyro-provider"
 version = "1.8.3"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "nyro-server"

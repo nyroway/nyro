@@ -13,12 +13,19 @@ use sqlx::{
 };
 use std::{fs, io, path::Path, time::Duration};
 
+pub const MAX_CATALOG_BYTES: usize = 1_048_576;
+
 const APPLICATION_ID: i64 = 0x4f4c5958; // OLYX
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 const SETTINGS_V3: &str = "CREATE TABLE settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
 ) STRICT";
+// SQLite preserves the line break when ALTER TABLE appends these columns.
+const SETTINGS_V4: &str = "CREATE TABLE settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
+, console_password_hash TEXT) STRICT";
 const SCHEMA: [&str; 8] = [
     "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT",
     "CREATE TABLE models (id TEXT PRIMARY KEY, api_base TEXT, api_key TEXT) STRICT",
@@ -37,20 +44,13 @@ const SCHEMA: [&str; 8] = [
     input_tokens INTEGER CHECK (input_tokens >= 0), output_tokens INTEGER CHECK (output_tokens >= 0),
     total_tokens INTEGER CHECK (total_tokens >= 0), service TEXT, method TEXT, tool TEXT
 ) STRICT",
-    // Match SQLite's canonical DDL after ALTER TABLE on the version 3 table.
     "CREATE TABLE settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
-, console_password_hash TEXT) STRICT",
+, console_password_hash TEXT, provider_catalog TEXT) STRICT",
     "CREATE INDEX logs_timestamp ON logs(timestamp_ms)",
     "CREATE INDEX logs_kind_id ON logs(kind, id)",
 ];
-
-enum Schema {
-    Empty,
-    Version3,
-    Current,
-}
 
 pub struct Store {
     db: SqliteConnection,
@@ -63,7 +63,7 @@ impl Store {
         Self::open_with(path, Some(generate_key)).await
     }
 
-    /// Acquire an initialized database. Offline password changes upgrade v3 in their own transaction.
+    /// Acquire an initialized database. Offline password changes upgrade older schemas in their own transaction.
     pub async fn open_existing(path: &Path) -> Result<Self, Error> {
         Self::open_with(path, None::<fn() -> String>).await
     }
@@ -108,7 +108,7 @@ impl Store {
                     .map_err(|_| Error::Schema)?;
             let schema = inspect_schema(&mut probe).await;
             probe.close().await.map_err(|_| Error::Storage)?;
-            if matches!(schema?, Schema::Empty) {
+            if schema?.is_none() {
                 return Err(Error::Schema);
             }
         }
@@ -156,6 +156,66 @@ impl Store {
         let result = replace(&mut self.db, state).await;
         self.write_pending = matches!(result, Err(Error::OutcomeUnknown));
         result
+    }
+
+    /// Missing, oversized or non-UTF-8 snapshots return `None`.
+    pub async fn provider_catalog(&mut self) -> Result<Option<String>, Error> {
+        self.ensure_ready()?;
+        if inspect_schema(&mut self.db).await?.ok_or(Error::Schema)? < 5 {
+            return Ok(None);
+        }
+        let result = sqlx::query_scalar(
+            "SELECT CASE WHEN octet_length(provider_catalog) <= ? THEN provider_catalog END
+             FROM settings WHERE id = 1",
+        )
+        .bind(MAX_CATALOG_BYTES as i64)
+        .fetch_one(&mut self.db)
+        .await;
+        match result {
+            Ok(snapshot) => Ok(snapshot),
+            Err(sqlx::Error::ColumnDecode { .. }) => Ok(None),
+            Err(sqlx::Error::RowNotFound) => Err(Error::Schema),
+            Err(_) => Err(Error::Storage),
+        }
+    }
+
+    /// Persist a snapshot whose catalog format the caller has validated.
+    pub async fn set_provider_catalog(&mut self, value: &str) -> Result<(), Error> {
+        self.ensure_ready()?;
+        if value.len() > MAX_CATALOG_BYTES {
+            return Err(Error::InvalidResource("provider catalog exceeds 1 MiB"));
+        }
+        self.update_text_setting(
+            "UPDATE settings SET provider_catalog = ? WHERE id = 1",
+            Some(value),
+        )
+        .await
+    }
+
+    async fn update_text_setting(
+        &mut self,
+        statement: &'static str,
+        value: Option<&str>,
+    ) -> Result<(), Error> {
+        let mut tx = self
+            .db
+            .begin_with("BEGIN EXCLUSIVE")
+            .await
+            .map_err(|_| Error::Storage)?;
+        let version = inspect_schema(&mut tx).await?.ok_or(Error::Schema)?;
+        upgrade(&mut tx, version).await?;
+        let result = sqlx::query(statement)
+            .bind(value)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| Error::Storage)?;
+        if result.rows_affected() != 1 {
+            return Err(Error::Schema);
+        }
+        self.write_pending = true;
+        tx.commit().await.map_err(|_| Error::OutcomeUnknown)?;
+        self.write_pending = false;
+        Ok(())
     }
 
     pub async fn close(self) -> Result<(), Error> {
@@ -242,7 +302,8 @@ fn private_metadata(path: &Path) -> io::Result<fs::Metadata> {
     Ok(metadata)
 }
 
-async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
+/// An empty, unbranded file has no schema version.
+async fn inspect_schema(db: &mut SqliteConnection) -> Result<Option<i64>, Error> {
     // Full replacement must never discard an unknown column or rely on a missing constraint.
     let query = sqlx::query_as(
         "SELECT application_id, user_version, objects, matched
@@ -250,7 +311,7 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
             SELECT count(*) AS objects, count(*) FILTER (
                 WHERE (type = 'table' AND sql IN (?1, ?2, ?3, ?4, ?5,
                     CASE (SELECT user_version FROM pragma_user_version())
-                        WHEN 3 THEN ?9 ELSE ?6 END))
+                        WHEN 3 THEN ?9 WHEN 4 THEN ?10 ELSE ?6 END))
                    OR (type = 'index' AND sql IN (?7, ?8))
             ) AS matched
             FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
@@ -260,19 +321,16 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
         .iter()
         .fold(query, |query, ddl| query.bind(*ddl))
         .bind(SETTINGS_V3)
+        .bind(SETTINGS_V4)
         .fetch_one(db)
         .await
         .map_err(|_| Error::Schema)?;
     match identity {
-        (0, 0, 0, 0) => Ok(Schema::Empty),
-        (APPLICATION_ID, version @ (3 | VERSION), objects, matched)
+        (0, 0, 0, 0) => Ok(None),
+        (APPLICATION_ID, version @ 3..=VERSION, objects, matched)
             if objects == SCHEMA.len() as i64 && matched == objects =>
         {
-            Ok(if version == VERSION {
-                Schema::Current
-            } else {
-                Schema::Version3
-            })
+            Ok(Some(version))
         }
         _ => Err(Error::Schema),
     }
@@ -295,7 +353,7 @@ async fn initialize(
             .map_err(|_| Error::Storage)?;
     }
     match inspect_schema(&mut tx).await? {
-        Schema::Empty if empty_file => {
+        None if empty_file => {
             let application_id = format!("PRAGMA application_id = {APPLICATION_ID}");
             let version = format!("PRAGMA user_version = {VERSION}");
             for sql in SCHEMA.into_iter().chain([
@@ -309,15 +367,15 @@ async fn initialize(
                     .map_err(|_| Error::Storage)?;
             }
         }
-        Schema::Version3 => {
+        Some(version) => {
+            if version >= 4 {
+                password::read(&mut tx).await?;
+            }
             if generate_key.is_some() {
-                upgrade_v3(&mut tx).await?;
+                upgrade(&mut tx, version).await?;
             }
         }
-        Schema::Current => {
-            password::read(&mut tx).await?;
-        }
-        Schema::Empty => return Err(Error::Schema),
+        None => return Err(Error::Schema),
     }
     if generate_key.is_some() {
         activity::prune(&mut tx).await?;
@@ -341,16 +399,22 @@ async fn initialize(
     tx.commit().await.map_err(|_| Error::OutcomeUnknown)
 }
 
-async fn upgrade_v3(tx: &mut Transaction<'_, Sqlite>) -> Result<(), Error> {
-    let version = format!("PRAGMA user_version = {VERSION}");
-    for statement in [
-        "ALTER TABLE settings ADD COLUMN console_password_hash TEXT",
-        version.as_str(),
+async fn upgrade(tx: &mut Transaction<'_, Sqlite>, from: i64) -> Result<(), Error> {
+    let version_pragma = format!("PRAGMA user_version = {VERSION}");
+    for (version, statement) in [
+        (
+            4,
+            "ALTER TABLE settings ADD COLUMN console_password_hash TEXT",
+        ),
+        (5, "ALTER TABLE settings ADD COLUMN provider_catalog TEXT"),
+        (VERSION, version_pragma.as_str()),
     ] {
-        sqlx::query(statement)
-            .execute(&mut **tx)
-            .await
-            .map_err(|_| Error::Storage)?;
+        if from < version {
+            sqlx::query(statement)
+                .execute(&mut **tx)
+                .await
+                .map_err(|_| Error::Storage)?;
+        }
     }
     Ok(())
 }
@@ -565,6 +629,35 @@ mod tests {
         assert!(
             fs::read(&path).unwrap() == before,
             "a failed password write committed the upgrade"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sql_failure_during_catalog_replacement_preserves_the_previous_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("gateway.db"), || "client-key".into())
+            .await
+            .unwrap();
+        store.set_provider_catalog("{}").await.unwrap();
+        sqlx::query(
+            "CREATE TEMP TRIGGER reject AFTER UPDATE OF provider_catalog ON settings
+             WHEN new.provider_catalog = '[]' BEGIN SELECT RAISE(FAIL, 'test failure'); END",
+        )
+        .execute(&mut store.db)
+        .await
+        .unwrap();
+        assert!(matches!(
+            store.set_provider_catalog("[]").await,
+            Err(Error::Storage)
+        ));
+        assert_eq!(
+            store.provider_catalog().await.unwrap().as_deref(),
+            Some("{}")
+        );
+        store.set_provider_catalog("[1]").await.unwrap();
+        assert_eq!(
+            store.provider_catalog().await.unwrap().as_deref(),
+            Some("[1]")
         );
     }
 

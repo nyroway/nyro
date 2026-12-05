@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Building2, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, Search } from "lucide-react";
+import { useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
+import { Building2, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, RefreshCw, Search } from "lucide-react";
 import { NavLink } from "react-router-dom";
-import { deleteResource, getCatalog, getKeySecret, listResources, saveResource, type Resource, type ResourceKind } from "./api";
+import { catalogKey, ConsoleApiError, deleteResource, getCatalog, getKeySecret, listResources, saveResource,
+  type CatalogProvider, type Resource, type ResourceKind } from "./api";
 import type { Copy } from "./copy";
 import { Drawer } from "./drawer";
 import { QueryError } from "./request-logs";
@@ -11,6 +12,13 @@ import { ResourceForm } from "./resource-form";
 
 type Selection = { mode: "create" } | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
   | { mode: "copy"; row: Resource; secret: string };
+
+function ModelPreview({ models, c }: { models: string[]; c: Copy }) {
+  const shown = models.slice(0, 2);
+  const more = models.length - shown.length;
+  return <><span className="model-preview">{shown.join(", ") || "—"}</span>
+    {more > 0 && <small>{c.moreModels.replace("{n}", String(more))}</small>}</>;
+}
 
 async function copyClientKey(id: string, signal: AbortSignal) {
   const contents = getKeySecret(id, signal).then(key => new Blob([key], { type: "text/plain" }));
@@ -29,7 +37,9 @@ async function copyClientKey(id: string, signal: AbortSignal) {
   }
 }
 
-export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
+export function Resources({ kind, c, catalogRefresh }: {
+  kind: ResourceKind; c: Copy; catalogRefresh: UseMutationResult<CatalogProvider[], Error, void>;
+}) {
   const [search, setSearch] = useState("");
   const [selection, select] = useState<Selection | null>(null);
   const [busy, setBusy] = useState(false);
@@ -45,7 +55,7 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
   const client = useQueryClient();
   const list = useQuery({ queryKey: ["console", "list", kind], queryFn: ({ signal }) => listResources(kind, signal) });
   const modelSection = kind === "models" || kind === "providers";
-  const catalog = useQuery({ queryKey: ["console", "catalog"], queryFn: ({ signal }) => getCatalog(signal), enabled: modelSection });
+  const catalog = useQuery({ queryKey: catalogKey, queryFn: ({ signal }) => getCatalog(signal), enabled: modelSection });
   const config = {
     models: { title: c.models, description: c.modelsIntro, add: c.addModel, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
     providers: { title: c.providers, description: c.providersIntro, add: c.addProvider, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
@@ -56,7 +66,7 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
   const providers = catalog.data ?? [];
   const term = search.trim().toLowerCase();
   const entries = rows.map(row => ({ row, view: viewResource(kind, row, providers, c) }))
-    .filter(({ row, view }) => [row.id, view.title, ...view.columns].some(value => value.toLowerCase().includes(term)));
+    .filter(({ row, view }) => !term || [row.id, view.title, ...view.columns].flat().some(value => value.toLowerCase().includes(term)));
   const row = selection && "row" in selection ? selection.row : undefined;
   const detail = row && viewResource(kind, row, providers, c);
   const failed = [list, ...(modelSection ? [catalog] : [])].find(query => query.isError);
@@ -101,12 +111,19 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
 
   return <section className="list-page">
     <header className="page-heading resource-heading"><div><h1>{config.title}</h1><p>{config.description}</p></div>
-      <button className="button primary" disabled={!list.data || (modelSection && !catalog.data) || busy}
-        onClick={() => open({ mode: "create" })}><Plus />{config.add}</button></header>
+      <div className="actions">
+        {kind === "providers" && <button className="button" disabled={catalogRefresh.isPending} onClick={() => catalogRefresh.mutate()}>
+          <RefreshCw />{catalogRefresh.isPending ? c.refreshingCatalog : c.refreshCatalog}</button>}
+        <button className="button primary" disabled={!list.data || (modelSection && !catalog.data) || busy}
+          onClick={() => open({ mode: "create" })}><Plus />{config.add}</button></div></header>
     {modelSection && <nav className="resource-tabs" aria-label={c.modelViews}>
       <NavLink to="/models" end>{c.models}</NavLink><NavLink to="/models/providers">{c.providers}</NavLink></nav>}
     <div className="toolbar"><label className="list-search"><Search /><input type="search" aria-label={c.searchEntries}
-      placeholder={c.searchEntries} value={search} onChange={e => setSearch(e.target.value)} /></label></div>
+      placeholder={c.searchEntries} value={search} onChange={e => setSearch(e.target.value)} /></label>
+      {kind === "providers" && <span role="status">{catalogRefresh.isSuccess && c.catalogRefreshed}</span>}
+      {kind === "providers" && catalogRefresh.isError && <span role="alert" className="form-error">
+        {catalogRefresh.error instanceof ConsoleApiError && catalogRefresh.error.code === "catalog_refresh_in_progress"
+          ? c.catalogRefreshInProgress : c.catalogRefreshFailed}</span>}</div>
     {error && !selection && <p role="alert" className="form-error">{error}</p>}
     {failed?.error ? <QueryError error={failed.error} retry={() => void failed.refetch()} c={c} /> :
       list.isPending || (modelSection && catalog.isPending) ? <p className="loading" role="status">{c.loading}</p> :
@@ -120,7 +137,8 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
           {kind === "keys" ? <td><div className="client-key-cell"><span aria-label={c.hidden}>••••••••</span><button className="button copy-button" onClick={e => {
             e.stopPropagation(); void copyKey(row);
           }}>{copied === row.id ? <Check /> : <CopyIcon />}<span aria-live="polite">{copied === row.id ? c.copied : c.copyKey}</span></button></div></td> :
-            <td className="optional-col">{view.columns[1]}</td>}<td><ChevronRight /></td></tr>)}</tbody>
+            <td className="optional-col">{Array.isArray(view.columns[1])
+              ? <ModelPreview models={view.columns[1]} c={c} /> : view.columns[1]}</td>}<td><ChevronRight /></td></tr>)}</tbody>
       </table></div> : <div className="feedback"><config.icon /><strong>{term ? c.noResults : c.noResources}</strong></div>}</div>}
     {selection && <Drawer title={selection.mode === "delete" ? c.confirmDelete :
       selection.mode === "rotate" ? c.rotateTitle : selection.mode === "copy" ? c.copyKey : selection.mode === "create" ? config.add : detail?.title ?? config.title}
@@ -132,7 +150,8 @@ export function Resources({ kind, c }: { kind: ResourceKind; c: Copy }) {
         busy={busy} c={c} cancel={() => open(null)} onSave={body => void write(() => saveResource(kind, row?.id, body))} />}
       {selection.mode === "detail" && detail && <><dl>{detail.details.map(([name, value]) =>
         <div key={name}><dt>{name}</dt><dd>{Array.isArray(value) ?
-          <ul className="tool-names">{value.map(tool => <li key={tool}>{tool}</li>)}</ul> : value}</dd></div>)}</dl><div className="form-actions">
+          <ul className={kind === "providers" ? "model-names" : "tool-names"} aria-label={name} tabIndex={kind === "providers" ? 0 : undefined}>
+            {value.map(item => <li key={item}>{item}</li>)}</ul> : value}</dd></div>)}</dl><div className="form-actions">
         <button className="button" onClick={() => open({ mode: "edit", row: selection.row })}>{c.edit}</button>
         {kind === "keys" && <button className="button" onClick={() => open({ mode: "rotate", row: selection.row })}>{c.rotate}</button>}
         <button className="button danger" onClick={() => open({ mode: "delete", row: selection.row })}>{c.remove}</button></div></>}

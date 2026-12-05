@@ -1,5 +1,5 @@
 //! Private verifier storage for the personal web console.
-use super::{Error, Schema, Store, inspect_schema, upgrade_v3};
+use super::{Error, Store, inspect_schema};
 use argon2::{
     Algorithm, Argon2, PasswordHasher, PasswordVerifier, Version,
     password_hash::{
@@ -7,7 +7,7 @@ use argon2::{
         rand_core::{OsRng, RngCore},
     },
 };
-use sqlx::{Connection, SqliteConnection};
+use sqlx::SqliteConnection;
 
 const MAX_PASSWORD_BYTES: usize = 1024;
 
@@ -81,11 +81,10 @@ pub(super) async fn read(db: &mut SqliteConnection) -> Result<Option<ConsolePass
 impl Store {
     pub async fn console_password(&mut self) -> Result<Option<ConsolePassword>, Error> {
         self.ensure_ready()?;
-        match inspect_schema(&mut self.db).await? {
-            Schema::Version3 => Ok(None),
-            Schema::Current => read(&mut self.db).await,
-            Schema::Empty => Err(Error::Schema),
+        if inspect_schema(&mut self.db).await?.ok_or(Error::Schema)? < 4 {
+            return Ok(None);
         }
+        read(&mut self.db).await
     }
 
     pub async fn set_console_password(
@@ -93,27 +92,10 @@ impl Store {
         password: Option<&ConsolePassword>,
     ) -> Result<(), Error> {
         self.ensure_ready()?;
-        let mut tx = self
-            .db
-            .begin_with("BEGIN EXCLUSIVE")
-            .await
-            .map_err(|_| Error::Storage)?;
-        match inspect_schema(&mut tx).await? {
-            Schema::Version3 => upgrade_v3(&mut tx).await?,
-            Schema::Current => {}
-            Schema::Empty => return Err(Error::Schema),
-        }
-        let result = sqlx::query("UPDATE settings SET console_password_hash = ? WHERE id = 1")
-            .bind(password.map(|password| password.0.as_str()))
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| Error::Storage)?;
-        if result.rows_affected() != 1 {
-            return Err(Error::Schema);
-        }
-        self.write_pending = true;
-        tx.commit().await.map_err(|_| Error::OutcomeUnknown)?;
-        self.write_pending = false;
-        Ok(())
+        self.update_text_setting(
+            "UPDATE settings SET console_password_hash = ? WHERE id = 1",
+            password.map(|password| password.0.as_str()),
+        )
+        .await
     }
 }
