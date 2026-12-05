@@ -2,6 +2,7 @@ use nyro_config::gateway::{Mcp, Model, Provider};
 use nyro_control::personal::{
     Store,
     activity::{LogEntry, LogKind, Settings},
+    password::ConsolePassword,
 };
 use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{
@@ -39,7 +40,7 @@ async fn default_key_survives_restart_under_exclusive_ownership() {
         .fetch_one(&mut db)
         .await
         .unwrap();
-    assert_eq!(version, 3);
+    assert_eq!(version, 4);
     let (id, saved): (String, String) = sqlx::query_as("SELECT id, secret FROM keys")
         .fetch_one(&mut db)
         .await
@@ -74,8 +75,294 @@ async fn one_owner_holds_an_existing_wal_database() {
         .unwrap();
     db.close().await.unwrap();
     let store = Store::open(&path, || panic!("durable key")).await.unwrap();
-    assert!(Store::open(&path, || panic!("second owner")).await.is_err());
+    assert!(matches!(
+        Store::open_existing(&path).await,
+        Err(nyro_control::Error::Busy)
+    ));
     store.close().await.unwrap();
+}
+
+// The exact settings table stored by the previous personal gateway.
+const V3_SETTINGS: &str = "DROP TABLE settings;
+CREATE TABLE settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
+) STRICT;
+INSERT INTO settings VALUES (1, 14);
+PRAGMA user_version = 3;";
+
+async fn v3_database(path: &Path) -> SqliteConnection {
+    Store::open(path, || "original-key".into())
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let mut db = connect(path).await;
+    sqlx::raw_sql(V3_SETTINGS).execute(&mut db).await.unwrap();
+    db
+}
+
+#[tokio::test]
+async fn upgrades_the_v3_personal_db_without_replacing_resources_or_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let mut db = v3_database(&path).await;
+    sqlx::raw_sql(
+        "INSERT INTO providers VALUES ('deepseek', 'saved-provider');
+         INSERT INTO models VALUES ('deepseek/chat', NULL, NULL);
+         INSERT INTO mcps VALUES ('tools', 'https://example.test/mcp', 'saved-mcp', '[\"search\"]');
+         INSERT INTO logs (id, kind, timestamp_ms, duration_ms, status, outcome)
+             VALUES (91, 'llm', unixepoch('now') * 1000, 12, 200, 'success');",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+
+    let mut store = Store::open(&path, || panic!("existing keys must survive"))
+        .await
+        .unwrap();
+    let state = store.load().await.unwrap();
+    assert_eq!(state.keys["default"], "original-key");
+    assert_eq!(state.providers[0].api_key, "saved-provider");
+    assert_eq!(state.models[0].id, "deepseek/chat");
+    assert_eq!(state.mcps[0].api_key.as_deref(), Some("saved-mcp"));
+    assert_eq!(store.logs(None, None, 1).await.unwrap()[0].id, 91);
+    assert_eq!(store.settings().await.unwrap().log_retention_days, 14);
+    store.close().await.unwrap();
+    let mut db = connect(&path).await;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(version, 4);
+    let initial: Option<String> = sqlx::query_scalar("SELECT console_password_hash FROM settings")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert!(initial.is_none());
+    db.close().await.unwrap();
+    Store::open(&path, || unreachable!())
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_v3_upgrade_preserves_the_original_database() {
+    for damage in [
+        "INSERT INTO mcps VALUES ('broken', 'https://example.test/mcp', NULL, 'not JSON')",
+        "ALTER TABLE settings ADD COLUMN other TEXT",
+        "PRAGMA user_version = 2",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.db");
+        let mut db = v3_database(&path).await;
+        sqlx::raw_sql(damage).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Store::open(&path, || unreachable!()).await,
+            Err(nyro_control::Error::Schema)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+#[tokio::test]
+async fn offline_v3_maintenance_only_upgrades_when_setting_or_clearing_the_password() {
+    for password in [
+        None,
+        Some(ConsolePassword::hash("offline fixture").unwrap()),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.db");
+        v3_database(&path).await.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut store = Store::open_existing(&path).await.unwrap();
+        assert!(store.console_password().await.unwrap().is_none());
+        assert!(matches!(
+            Store::open_existing(&path).await,
+            Err(nyro_control::Error::Busy)
+        ));
+        store.close().await.unwrap();
+        assert!(
+            std::fs::read(&path).unwrap() == before,
+            "cancelled offline maintenance changed v3"
+        );
+
+        let mut store = Store::open_existing(&path).await.unwrap();
+        store.set_console_password(password.as_ref()).await.unwrap();
+        let saved = store.console_password().await.unwrap();
+        assert_eq!(
+            saved.is_some_and(|hash| hash.verifies("offline fixture")),
+            password.is_some()
+        );
+        store.close().await.unwrap();
+
+        let mut db = connect(&path).await;
+        let row: (i64, i64, bool) = sqlx::query_as(
+            "SELECT user_version, log_retention_days, console_password_hash IS NOT NULL
+             FROM pragma_user_version(), settings WHERE id = 1",
+        )
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+        assert_eq!(row, (4, 14, password.is_some()));
+        db.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn corrupt_password_verifiers_fail_closed_and_preserve_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    Store::open(&path, || "original-key".into())
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let phc = "$argon2id$v=19$m=19456,t=2,p=1$MTIzNDU2Nzg5MGFiY2RlZg$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    for malformed in [
+        String::new(),
+        phc.replace("argon2id", "argon2i"),
+        phc.replace("v=19", "v=16"),
+        phc.replace("19456", "4294967295"),
+        phc.replace("t=2", "t=4294967295"),
+        phc.replace("p=1", "p=4294967295"),
+        phc.replace("m=19456,", ""),
+        phc.replace("MTIzNDU2Nzg5MGFiY2RlZg", "aaaaa"),
+        phc.rsplit_once('$').unwrap().0.into(),
+        "x".repeat(4096),
+    ] {
+        let mut db = connect(&path).await;
+        sqlx::query("UPDATE settings SET console_password_hash = ?")
+            .bind(&malformed)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Store::open(&path, || unreachable!()).await,
+            Err(nyro_control::Error::Schema)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}
+
+async fn stored_password_hash(path: &Path) -> Option<String> {
+    let mut db = connect(path).await;
+    let hash = sqlx::query_scalar("SELECT console_password_hash FROM settings WHERE id = 1")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    hash
+}
+
+#[tokio::test]
+async fn password_changes_only_persist_salted_verifiers_outside_public_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    let mut store = Store::open(&path, || "client-key".into()).await.unwrap();
+    assert!(store.console_password().await.unwrap().is_none());
+    let plaintext = " local console fixture ";
+    let mut hashes = Vec::new();
+    for _ in 0..2 {
+        let password = ConsolePassword::hash(plaintext).unwrap();
+        store.set_console_password(Some(&password)).await.unwrap();
+        let mut state = store.load().await.unwrap();
+        state.keys.insert("second".into(), "second-key".into());
+        store.save(&state).await.unwrap();
+        let settings = store
+            .set_settings(Settings {
+                log_retention_days: 9,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(settings).unwrap(),
+            serde_json::json!({"log_retention_days": 9})
+        );
+        store.close().await.unwrap();
+        let phc = stored_password_hash(&path).await.unwrap();
+        assert!(phc.starts_with("$argon2id$v=19$"));
+        assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains(plaintext));
+        hashes.push(phc);
+        store = Store::open_existing(&path).await.unwrap();
+        let saved = store.console_password().await.unwrap().unwrap();
+        assert!(saved.verifies(plaintext));
+        assert!(!saved.verifies(plaintext.trim()));
+        assert_eq!(store.load().await.unwrap().keys["second"], "second-key");
+    }
+    assert_ne!(hashes[0], hashes[1]);
+    store.set_console_password(None).await.unwrap();
+    store.close().await.unwrap();
+    assert!(stored_password_hash(&path).await.is_none());
+}
+
+#[test]
+fn passwords_are_limited_by_utf8_bytes() {
+    let longest = "é".repeat(512);
+    let oversized = format!("{longest}x");
+    let hash = ConsolePassword::hash(&longest).unwrap();
+    assert!(hash.verifies(&longest));
+    for invalid in ["", &oversized] {
+        assert!(ConsolePassword::hash(invalid).is_err());
+        assert!(!hash.verifies(invalid));
+    }
+}
+
+#[tokio::test]
+async fn maintenance_open_requires_an_idle_initialized_database_and_preserves_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    assert!(Store::open_existing(&path).await.is_err());
+    assert!(!path.exists());
+    let empty = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+    assert!(Store::open_existing(empty.path()).await.is_err());
+    assert_eq!(empty.as_file().metadata().unwrap().len(), 0);
+
+    let store = Store::open(&path, || "original-key".into()).await.unwrap();
+    assert!(matches!(
+        Store::open_existing(&path).await,
+        Err(nyro_control::Error::Busy)
+    ));
+    store.close().await.unwrap();
+    let mut db = connect(&path).await;
+    sqlx::query(
+        "INSERT INTO logs (kind, timestamp_ms, duration_ms, status, outcome)
+                 VALUES ('llm', 0, 0, 200, 'success')",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
+    db.close().await.unwrap();
+    Store::open_existing(&path)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+    let mut db = connect(&path).await;
+    let logs: i64 = sqlx::query_scalar("SELECT count(*) FROM logs")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(logs, 1);
+    sqlx::query("DELETE FROM keys")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    db.close().await.unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(Store::open_existing(&path).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[tokio::test]

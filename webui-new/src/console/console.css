@@ -27,6 +27,7 @@ aside nav a { display: flex; align-items: center; gap: 9px; min-height: 34px; pa
 aside nav a:hover { background: #ebebee; }
 aside nav a[aria-current=page] { background: #e7e7ea; color: #29292e; }
 .rail-foot { margin-top: auto; padding: 14px 16px; }
+.rail-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
 .identity { gap: 10px; padding: 14px 0; border-top: 1px solid var(--line); }
 .identity > span { width: 31px; height: 31px; justify-content: center; border-radius: 8px; background: #e8ecf3; color: #73809c; }
 .identity strong, .identity small { display: block; }
@@ -167,6 +168,19 @@ tbody tr:hover, tbody tr:focus-within { background: #f8f8fa; }
 .settings-form h2 { font-size: 15px; font-weight: 500; margin: 0 0 18px; }
 .retention-row { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) 95px; gap: 16px; }
 .settings-form [role=status] { color: var(--muted); font-size: 12px; }
+.settings-form + .settings-form { border-top: 0; }
+.password-form h2 { margin-bottom: 5px; }
+.password-hint { margin-bottom: 18px; color: var(--muted); font-size: 12px; }
+.password-form .resource-fields { max-width: 340px; }
+.session-page { display: grid; grid-template-rows: auto 1fr; min-height: 100dvh; }
+.session-page > header { display: flex; align-items: center; justify-content: space-between; min-height: 56px; padding: 0 20px; border-bottom: 1px solid var(--line); background: var(--chrome); }
+.session-page .brand { height: auto; padding: 0; border: 0; }
+.session-page main { display: grid; place-items: center; padding: 32px 20px; }
+.login-form { width: min(100%, 330px); }
+.login-form h1 { margin-bottom: 24px; font-size: 25px; line-height: 1.2; letter-spacing: -.65px; font-weight: 550; }
+.login-form .button { justify-content: center; min-height: 36px; }
+.login-form .form-error, .password-form .form-error { margin: 0; }
+.session-feedback { display: grid; justify-items: start; gap: 12px; }
 @media (max-width: 1000px) {
   .app { grid-template-columns: 188px minmax(0,1fr); }
   .home { padding-inline: 28px; }

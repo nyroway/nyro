@@ -33,6 +33,7 @@ futures = "0.3"
 http-body = "1"
 tempfile = "3"
 rand = "0.8"
+rpassword = "7.5.5"
 rust-embed = { version = "8", features = ["debug-embed", "mime-guess"] }
 
 [target.'cfg(unix)'.dependencies]

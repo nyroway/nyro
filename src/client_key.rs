@@ -18,10 +18,15 @@ fn default_directory() -> Result<std::path::PathBuf> {
         .join(".openlynx"))
 }
 
+pub(crate) fn default_database_path() -> Result<std::path::PathBuf> {
+    Ok(default_directory()?.join("openlynx.db"))
+}
+
 pub(crate) fn default_database() -> Result<std::path::PathBuf> {
-    let directory = default_directory()?;
-    prepare_directory(&directory)?;
-    Ok(directory.join("openlynx.db"))
+    let path = default_database_path()?;
+    let directory = path.parent().context("invalid default database path")?;
+    prepare_directory(directory)?;
+    Ok(path)
 }
 
 pub(crate) fn generate() -> String {

@@ -1,4 +1,4 @@
-use super::Console;
+use super::{Console, session};
 use axum::{
     Json, Router,
     extract::{
@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use nyro_config::gateway::MAX_CONFIG_BYTES;
 use nyro_control::{
@@ -25,7 +25,7 @@ use std::{
     sync::Arc,
 };
 
-struct ApiError(Error);
+pub(super) struct ApiError(pub(super) Error);
 impl From<Error> for ApiError {
     fn from(error: Error) -> Self {
         Self(error)
@@ -42,7 +42,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::BAD_REQUEST, "invalid_resource")
             }
             Error::OutcomeUnknown => (StatusCode::SERVICE_UNAVAILABLE, "storage_outcome_unknown"),
-            Error::Schema | Error::Storage => {
+            Error::Schema | Error::Storage | Error::Busy => {
                 (StatusCode::SERVICE_UNAVAILABLE, "storage_unavailable")
             }
         };
@@ -147,8 +147,8 @@ async fn key_secret(
     }
 }
 
-fn invalid_json(error: JsonRejection) -> Response {
-    (error.status(), Json(json!({"error":{"code":"invalid_json", "message":"Expected a valid JSON object within the 1 MiB limit."}}))).into_response()
+pub(super) fn invalid_json(error: JsonRejection) -> Response {
+    (error.status(), Json(json!({"error":{"code":"invalid_json", "message":"Expected a valid JSON object within the request size limit."}}))).into_response()
 }
 
 #[derive(Deserialize)]
@@ -218,14 +218,30 @@ async fn save_settings(
 
 pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
     let recorder = super::Recorder(console.database.clone());
+    let password_body = DefaultBodyLimit::max(16 * 1024);
     let api = Router::new()
         .route("/logs", get(request_logs))
         .route("/logs/summary", get(log_summary))
         .route("/settings", get(settings).put(save_settings))
         .route("/provider-catalog", get(provider_catalog))
         .route("/key-secret", post(key_secret))
+        .route(
+            "/password",
+            put(session::change_password).layer(password_body),
+        )
         .route("/:kind", get(list).post(create))
         .route("/:kind/*id", get(item).put(replace).delete(remove))
+        .route_layer(middleware::from_fn_with_state(
+            console.clone(),
+            session::require_login,
+        ))
+        .route(
+            "/session",
+            get(session::status)
+                .post(session::login)
+                .delete(session::logout)
+                .layer(password_body),
+        )
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(MAX_CONFIG_BYTES))
         .with_state(console);

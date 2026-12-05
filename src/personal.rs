@@ -2,6 +2,7 @@
 mod database;
 mod http;
 mod logs;
+mod session;
 mod web;
 
 use database::Database;
@@ -29,6 +30,7 @@ struct Managed {
 
 pub(crate) struct Console {
     state: Mutex<Managed>,
+    sessions: Mutex<session::Sessions>,
     database: Arc<Database>,
     application: Arc<bootstrap::Application>,
     host: Arc<Host<GatewayRuntime>>,
@@ -39,9 +41,11 @@ impl Console {
         path: &std::path::Path,
         application: Arc<bootstrap::Application>,
         host: Arc<Host<GatewayRuntime>>,
+        port: u16,
     ) -> anyhow::Result<Arc<Self>> {
         let mut store = Store::open(path, client_key::generate).await?;
         let config = store.load().await?;
+        let sessions = session::Sessions::new(store.console_password().await?, port);
         let runtime = candidate(&application, &config)?;
         let database = Database::start(store)?;
         if let Err(error) = bootstrap::activate(&host, runtime).await {
@@ -49,6 +53,7 @@ impl Console {
             return Err(error);
         }
         Ok(Arc::new(Self {
+            sessions: Mutex::new(sessions),
             state: Mutex::new(Managed {
                 writable: true,
                 config,
@@ -134,7 +139,9 @@ mod tests {
         let path = directory.path().join("personal.db");
         let host = Arc::new(Host::new(Default::default()));
         let app = Arc::new(bootstrap::Application::new(1).unwrap());
-        let console = Console::open(&path, app, host.clone()).await.unwrap();
+        let console = Console::open(&path, app, host.clone(), 19530)
+            .await
+            .unwrap();
         host.shutdown().await.unwrap();
         let result = console
             .clone()

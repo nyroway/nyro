@@ -1,10 +1,58 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { getSettings, saveSettings } from "./api";
+import { ConsoleApiError, getSettings, savePassword, saveSettings } from "./api";
 import type { Copy } from "./copy";
 import { QueryError } from "./request-logs";
 
-export function Settings({ c }: { c: Copy }) {
+interface PasswordProps { c: Copy; passwordSet: boolean; onPasswordSaved: () => void }
+
+function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<"passwordMismatch" | "incorrectCurrent" | "passwordTooLong" | "passwordSaveFailed" | null>(null);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const next = String(fields.get("new_password"));
+    if (next !== fields.get("confirm_password")) {
+      setError("passwordMismatch");
+      return;
+    }
+    if (new TextEncoder().encode(next).byteLength > 1024) {
+      setError("passwordTooLong");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await savePassword(next, passwordSet ? String(fields.get("current_password")) : undefined);
+      form.reset();
+      onPasswordSaved();
+    } catch (cause) {
+      setError(cause instanceof ConsoleApiError && cause.code === "invalid_current_password" ? "incorrectCurrent" : "passwordSaveFailed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <form className="settings-form password-form" aria-labelledby="password-heading" onSubmit={submit}>
+    <h2 id="password-heading">{c.consolePassword}</h2>
+    <p className="password-hint">{passwordSet ? c.changePasswordHint : c.setPasswordHint}</p>
+    <fieldset className="resource-fields" disabled={busy} onChange={() => setError(null)}>
+      {passwordSet && <label>{c.currentPassword}<input name="current_password" type="password" autoComplete="current-password" required
+        aria-invalid={error === "incorrectCurrent"} aria-describedby={error === "incorrectCurrent" ? "password-error" : undefined} /></label>}
+      <label>{c.newPassword}<input name="new_password" type="password" autoComplete="new-password" required
+        aria-invalid={error === "passwordTooLong"} aria-describedby={error === "passwordTooLong" ? "password-error" : undefined} /></label>
+      <label>{c.confirmPassword}<input name="confirm_password" type="password" autoComplete="new-password" required
+        aria-invalid={error === "passwordMismatch"} aria-describedby={error === "passwordMismatch" ? "password-error" : undefined} /></label>
+      {error && <p id="password-error" className="form-error" role="alert">{c[error]}</p>}
+      <div className="form-actions"><button type="submit" className="button primary">{passwordSet ? c.changePassword : c.setPassword}</button></div>
+    </fieldset>
+  </form>;
+}
+
+export function Settings({ c, passwordSet, onPasswordSaved }: PasswordProps) {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["console", "settings"], queryFn: ({ signal }) => getSettings(signal) });
   const [draft, setDraft] = useState<string | null>(null);
@@ -49,5 +97,6 @@ export function Settings({ c }: { c: Copy }) {
         </fieldset>
         {error && <p role="alert" className="form-error">{error}</p>}
       </form>}
+    <PasswordForm c={c} passwordSet={passwordSet} onPasswordSaved={onPasswordSaved} />
   </section>;
 }

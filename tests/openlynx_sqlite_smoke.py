@@ -2,16 +2,18 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from html.parser import HTMLParser
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import tempfile
 import threading
 from urllib.parse import quote
 
 from mcp_gateway_smoke import RESULT, REVISION, UPSTREAM, Upstream, request_http, wait
-from rust_resource_smoke import port, process
+from rust_resource_smoke import BINARY, port, process
 
 MODEL = "openlynx/team/assistant"
 PUBLIC_MODEL = "team/assistant"
@@ -102,6 +104,81 @@ def mcp(listen, key, method="tools/list", name=None, expect=200):
         headers["Mcp-Name"] = name
     return request(listen, "POST", "/mcp/files", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
                    key=key, headers=headers, expect=expect)
+
+
+def exercise_password(root):
+    listen = port()
+    db = root / "console.db"
+    path = "/console/api/v1/"
+
+    @contextmanager
+    def gateway(label):
+        with process(root, label, "--database", str(db), "--listen", f"127.0.0.1:{listen}",
+                     env={"HOME": str(root), "USERPROFILE": str(root)}) as child:
+            wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+            yield
+
+    def api(method, resource, value=None, cookie=None, **options):
+        return request(listen, method, path + resource, value,
+                       headers={"Cookie": cookie} if cookie else {}, **options)
+
+    def login(password):
+        with closing(HTTPConnection("127.0.0.1", listen, timeout=10)) as connection:
+            connection.request("POST", path + "session", json.dumps({"password": password}),
+                               {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            assert response.status == 200 and json.load(response) == {"password_set": True, "authenticated": True}
+            cookie = response.getheader("Set-Cookie")
+            assert all(attr in cookie for attr in ("HttpOnly", "SameSite=Strict", "Path=/console/api/v1"))
+            assert response.getheader("Cache-Control") == "no-store"
+            return cookie.split(";", 1)[0]
+
+    with gateway("password"):
+        assert api("GET", "session") == {"password_set": False, "authenticated": False}
+        client = api("POST", "key-secret", {"id": "default"})["key"]
+        api("PUT", "password", {"new_password": ""}, expect=400)
+        api("PUT", "password", {"new_password": "x" * 17000}, expect=413)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first_writes = [pool.submit(api, "PUT", "password", {"new_password": "first-local-password"},
+                                        expect=(204, 401)) for _ in range(2)]
+            results = [attempt.result() for attempt in first_writes]
+        assert results.count(None) == 1 and any(r and r["error"]["code"] == "login_required" for r in results)
+        assert api("GET", "session") == {"password_set": True, "authenticated": False}
+        for method, resource, body in [
+                ("GET", "models", None), ("GET", "logs/summary", None), ("GET", "provider-catalog", None),
+                ("POST", "key-secret", {"id": "default"}), ("PUT", "settings", {"log_retention_days": 42}),
+                ("DELETE", "keys/default", None), ("PUT", "password", {"new_password": "ignored"})]:
+            assert api(method, resource, body, expect=401)["error"]["code"] == "login_required"
+        api("GET", "keys", key=client, expect=401)
+        assert request(listen, "GET", "/v1/models", key=client)["data"] == []
+        assert api("POST", "session", {"password": "wrong"}, expect=401)["error"]["code"] == "invalid_credentials"
+        first = login("first-local-password")
+        second = login("first-local-password")
+        assert first != second and api("GET", "keys", cookie=first) == [{"id": "default"}]
+        api("DELETE", "session", cookie=first, expect=204)
+        api("GET", "settings", cookie=first, expect=401)
+        assert api("GET", "session", cookie=second)["authenticated"]
+        api("PUT", "password", {"new_password": "ignored"}, second, expect=403)
+        assert api("PUT", "password", {"new_password": "ignored", "current_password": "wrong"}, second,
+                   expect=403)["error"]["code"] == "invalid_current_password"
+        third = login("first-local-password")
+        api("PUT", "password", {"new_password": "second-local-password", "current_password": "first-local-password"},
+            second, expect=204)
+        for cookie in (second, third):
+            api("GET", "settings", cookie=cookie, expect=401)
+        api("POST", "session", {"password": "first-local-password"}, expect=401)
+        last = login("second-local-password")
+        assert api("GET", "settings", cookie=last) == {"log_retention_days": 7}
+        request(listen, "GET", "/v1/models", headers={"Cookie": last}, expect=401)
+        request(listen, "GET", path + "settings", headers={"Cookie": last, "Origin": "http://foreign.invalid"},
+                expect=403)
+    with gateway("password-restart"):
+        api("GET", "settings", cookie=last, expect=401)
+        assert api("GET", "settings", cookie=login("second-local-password")) == {"log_retention_days": 7}
+    subprocess.run([BINARY, "console", "passwd", "--clear", "--database", db], check=True, capture_output=True)
+    with gateway("password-cleared"):
+        assert api("GET", "session", cookie=last) == {"password_set": False, "authenticated": False}
+        assert api("POST", "key-secret", {"id": "default"})["key"] == client
 
 
 def exercise(root, upstream):
@@ -251,7 +328,7 @@ def exercise(root, upstream):
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         assert tables - {"sqlite_sequence"} == {"providers", "models", "mcps", "keys", "logs", "settings"}
         assert connection.execute("PRAGMA application_id").fetchone()[0] == 0x4F4C5958
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert dict(connection.execute("SELECT id, secret FROM keys")) == {"default": default_key, "desktop": client}
 
     # A different home makes ignoring the explicit database path observable.
@@ -309,6 +386,7 @@ def exercise(root, upstream):
             admin("GET", "keys", expect=404)
             admin("GET", "logs", expect=404)
             admin("GET", "settings", expect=404)
+            admin("GET", "session", expect=404)
             reveal("default", expect=404)
             models(default_key, expect=401)
             file_key = (db.parent / "client.key").read_text().strip()
@@ -342,6 +420,7 @@ def main():
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
         thread.start()
         try:
+            exercise_password(Path(directory))
             exercise(Path(directory), upstream)
         finally:
             upstream.release.set()
