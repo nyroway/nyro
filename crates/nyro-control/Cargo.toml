@@ -15,6 +15,7 @@ thiserror.workspace = true
 tracing.workspace = true
 tokio.workspace = true
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "tls-rustls"] }
+argon2 = { version = "0.5", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

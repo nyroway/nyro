@@ -9,6 +9,8 @@ pub const MAX_CONFIG_BYTES: usize = 1_048_576;
 pub enum Error {
     #[error("configuration storage failed")]
     Storage,
+    #[error("personal gateway database is in use. Stop the running gateway before retrying.")]
+    Busy,
     #[error("configuration storage outcome is unknown; restart and reconcile durable state")]
     OutcomeUnknown,
     #[error("invalid configuration")]

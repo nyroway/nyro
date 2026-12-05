@@ -6,6 +6,7 @@ use nyro_control::{
     personal::{
         Store,
         activity::{Log, LogEntry, LogKind, LogSummary, Settings},
+        password::ConsolePassword,
     },
 };
 use std::{
@@ -30,6 +31,7 @@ enum Command {
     Summary(Option<LogKind>, Reply<LogSummary>),
     Settings(Reply<Settings>),
     SetSettings(Settings, Reply<Settings>),
+    SetPassword(ConsolePassword, Reply<()>),
     Close,
 }
 
@@ -98,7 +100,10 @@ impl Database {
     async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, Error> {
         let (reply, result) = oneshot::channel();
         let command = make(reply);
-        let writes = matches!(command, Command::Save(..) | Command::SetSettings(..));
+        let writes = matches!(
+            command,
+            Command::Save(..) | Command::SetSettings(..) | Command::SetPassword(..)
+        );
         self.commands
             .send(command)
             .await
@@ -137,6 +142,11 @@ impl Database {
 
     pub(crate) async fn set_settings(&self, settings: Settings) -> Result<Settings, Error> {
         self.request(|reply| Command::SetSettings(settings, reply))
+            .await
+    }
+
+    pub(super) async fn set_password(&self, password: ConsolePassword) -> Result<(), Error> {
+        self.request(|reply| Command::SetPassword(password, reply))
             .await
     }
 
@@ -199,6 +209,9 @@ async fn run(
             }
             Some(Command::SetSettings(settings, reply)) => {
                 let _ = reply.send(store.set_settings(settings).await);
+            }
+            Some(Command::SetPassword(password, reply)) => {
+                let _ = reply.send(store.set_console_password(Some(&password)).await);
             }
             Some(Command::Close) => commands.close(),
             None => return store.close().await,

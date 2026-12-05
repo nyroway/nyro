@@ -68,10 +68,11 @@ jobs:
       - name: Cargo check
         run: cargo check --workspace --exclude nyro-desktop
 
-      - name: Exercise the OpenLynx SQLite gateway and console routes
+      - name: Exercise the OpenLynx SQLite gateway and offline console CLI
         run: |
           cargo build --locked -p nyro --bin openlynx
           python3 tests/openlynx_sqlite_smoke.py
+          python3 tests/openlynx_console_cli.py
 
       - name: Check the embedded console in Chromium
         run: |

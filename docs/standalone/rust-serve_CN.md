@@ -14,7 +14,7 @@
 
 在控制台编辑资源时，目标相同可以留空以保留凭证。切换厂商，或更改自定义模型上游 URL 的协议、主机或端口时，需要填写对应的 API 密钥。更改 MCP 上游地址的来源时可以填写新令牌，留空将不携带令牌连接。
 
-也可以在本机终端按 ID 读取客户端密钥。
+默认免登录时，也可以在本机终端按 ID 读取客户端密钥。启用控制台密码后，管理请求需要携带登录获得的会话 Cookie。
 
 ```sh
 curl -sS http://127.0.0.1:19530/console/api/v1/key-secret \
@@ -38,9 +38,29 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
   -H 'Content-Type: application/json' --data-binary @model.json
 ```
 
-客户端现在可以使用复制的密钥调用 `my-chat`。管理 API 默认允许本机免登录访问。连接来源必须是回环地址，请求中的主机必须是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。
+客户端现在可以使用复制的密钥调用 `my-chat`。控制台始终要求连接来自回环地址，请求中的主机是本地主机。浏览器发送 `Origin` 时，来源必须与网关同源。
 
 从回环地址连接的反向代理也会被网关识别为本机。请只转发客户端需要的网关路径，例如 `/v1/`、`/v1beta/` 或 `/mcp/`，将 `/console/` 限于本机访问。
+
+### 控制台密码
+
+本机默认免登录。在 **设置** 中输入并确认新密码即可启用登录。之后通过网页改密，需要先登录并输入原密码。设置或修改密码后，所有浏览器都需要重新登录。会话有效期为 12 小时，重启网关会提前结束所有会话。每个网关最多保留 64 个会话，满额时新登录会替换最早的会话。LLM 和 MCP 客户端继续使用各自的 API 密钥。
+
+如果忘记密码，先停止使用该 SQLite 文件的网关，在本机终端选择下面的一条命令执行，然后重新启动网关。
+
+```sh
+openlynx console passwd          # 隐藏输入新密码两次，设置或覆盖密码
+openlynx console passwd --clear  # 移除密码，恢复本机免登录
+```
+
+两条命令默认操作已有的 `~/.openlynx/openlynx.db`。使用其他文件时追加 `--database PATH`。本机恢复依赖数据库文件的访问权限，无需原密码。
+
+| `/console/api/v1/` 下的请求 | 结果 |
+|---|---|
+| `GET session` | 返回是否已设置密码 `password_set` 和当前会话是否已登录 `authenticated`。 |
+| `POST session` | 提交 `{"password":"…"}` 登录，成功后设置带 HttpOnly 和 SameSite=Strict 属性的会话 Cookie。 |
+| `DELETE session` | 退出当前浏览器会话。 |
+| `PUT password` | 提交 `new_password`。已经启用密码时还需提供有效会话及 `current_password`。成功返回 204。 |
 
 ### 管理资源
 
@@ -216,6 +236,8 @@ openlynx serve --database ./control.db --admin-token-file ./admin.token \
 ## 本地验证
 
 使用 Rust、Node.js 22.13+ 和 pnpm 11 运行 `make openlynx`。没有 Make 时依次运行 `pnpm -C webui-new install --frozen-lockfile`、`pnpm -C webui-new build` 和 `cargo build --locked -p nyro --bin openlynx`。修改前端后先构建页面，再构建二进制。运行时页面已内嵌到二进制中。运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+
+在 Unix 系统上，运行 `python3 tests/openlynx_console_cli.py`，可通过伪终端验证密码输入不回显及停服恢复流程。
 
 浏览器验收需要 Python Playwright 和 Chromium。安装方式为 `python3 -m pip install playwright` 和 `python3 -m playwright install chromium`，再运行 `python3 tests/openlynx_console_smoke.py`。测试会启动临时数据库和本地模拟上游。
 

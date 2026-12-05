@@ -275,7 +275,9 @@ async fn run_gateway(data: DataOptions, source: Source) -> anyhow::Result<()> {
             None
         }
         Source::Database(path) => {
-            let console = personal::Console::open(&path, application, host.clone()).await?;
+            let console =
+                personal::Console::open(&path, application, host.clone(), tcp.local_addr()?.port())
+                    .await?;
             router = personal::mount(router, console.clone());
             management = Some(Management::Personal(console));
             tracing::info!(target: "nyro::serve", database = %path.display(), "Personal SQLite gateway initialized");

@@ -324,6 +324,106 @@ def verify_retention(directory, browser, default_key):
         page.close()
 
 
+def submit_login(page, password):
+    field = page.get_by_label("Console password", exact=True)
+    expect(field).to_have_attribute("type", "password")
+    field.fill(password)
+    page.get_by_role("button", name="Sign in", exact=True).click()
+
+
+def verify_console_login(directory, browser):
+    listen = port()
+    origin = f"http://127.0.0.1:{listen}"
+    first, second = " first console fixture ", "replacement console fixture"
+    with process(directory, "login", "--database", str(directory / "login.db"),
+                 "--listen", f"127.0.0.1:{listen}") as child, browser.new_context() as profile:
+        wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+        settings = console_page(profile)
+        settings.goto(origin + "/console/settings")
+        expect(settings.get_by_role("heading", name="Console password")).to_be_visible()
+        expect(settings.get_by_label("Current password")).to_have_count(0)
+        expect(settings.get_by_role("button", name="Sign out")).to_have_count(0)
+        settings.get_by_label("New password", exact=True).fill(first)
+        settings.get_by_label("Confirm new password").fill("mismatch")
+        settings.get_by_role("button", name="Set password").click()
+        expect(settings.get_by_role("alert")).to_contain_text("match")
+
+        keys = console_page(profile)
+        deep_link = origin + "/console/keys?from=bookmark"
+        keys.goto(deep_link)
+        keys.evaluate("window.denyCopy = true")
+        keys.get_by_role("button", name="Copy key", exact=True).click()
+        secret = keys.get_by_role("dialog").get_by_label("Client key", exact=True)
+        expect(secret).to_be_visible()
+        fixture_key = secret.inner_text()
+        settings.get_by_label("Confirm new password").fill(first)
+        settings.get_by_role("button", name="Set password").click()
+        for tab in [settings, keys]:
+            expect(tab.get_by_role("heading", name="Sign in to OpenLynx")).to_be_visible()
+            expect(tab.get_by_role("navigation")).to_have_count(0)
+        assert fixture_key not in keys.locator("body").inner_text()
+
+        reads = []
+        keys.on("request", lambda req: reads.append(req.url.split("/api/v1/")[1])
+                if "/console/api/v1/" in req.url else None)
+        keys.set_viewport_size({"width": 390, "height": 844})
+        session_path = "**/console/api/v1/session"
+        keys.route(session_path, lambda route: route.fulfill(status=503, json={"error": {"code": "unavailable"}}))
+        keys.reload()
+        expect(keys.get_by_role("alert")).to_contain_text("Could not check console access")
+        keys.unroute(session_path)
+        keys.get_by_role("button", name="Retry").click()
+        keys.get_by_role("button", name="中文").click()
+        expect(keys.get_by_label("控制台密码")).to_be_visible()
+        assert keys.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        keys.get_by_role("button", name="EN", exact=True).click()
+        submit_login(keys, first.strip())
+        expect(keys.get_by_role("alert")).to_be_visible()
+        assert reads and set(reads) == {"session"}, reads
+        submit_login(keys, first)
+        expect(keys.get_by_role("button", name="default", exact=True)).to_be_visible()
+        expect(keys).to_have_url(deep_link)
+        assert fixture_key not in keys.locator("body").inner_text()
+
+        settings.reload()
+        current = settings.get_by_label("Current password")
+        current.fill("incorrect")
+        settings.get_by_label("New password", exact=True).fill(second)
+        settings.get_by_label("Confirm new password").fill(second)
+        settings.get_by_role("button", name="Change password").click()
+        expect(settings.get_by_role("alert")).to_contain_text("current password")
+        current.fill(first)
+        settings.get_by_role("button", name="Change password").click()
+        for tab in [settings, keys]:
+            expect(tab.get_by_label("Console password", exact=True)).to_be_visible()
+        submit_login(settings, first)
+        expect(settings.get_by_role("alert")).to_be_visible()
+        submit_login(settings, second)
+        expect(current).to_have_value("")
+
+        # Revoke the server session without sending the UI's cross-tab notification.
+        assert settings.evaluate("""async () =>
+            (await fetch('/console/api/v1/session', {method: 'DELETE'})).status""") == 204
+        settings.get_by_role("button", name="Refresh", exact=True).click()
+        expect(settings.get_by_label("Console password", exact=True)).to_be_visible()
+        expect(current).to_have_count(0)
+        expect(keys.get_by_label("Console password", exact=True)).to_be_visible()
+        pending = []
+        keys.route("**/console/api/v1/keys", lambda route: pending.append(route))
+        with keys.expect_request(lambda req: req.url.endswith("/console/api/v1/keys")):
+            submit_login(settings, second)
+        # A new session must wait for its own response before showing cached key metadata.
+        expect(keys.get_by_role("status")).to_have_text("Loading…")
+        expect(keys.get_by_role("button", name="default", exact=True)).to_have_count(0)
+        pending[0].continue_()
+        expect(keys.get_by_role("button", name="default", exact=True)).to_be_visible()
+        settings.get_by_role("button", name="Sign out").click()
+        for tab in [settings, keys]:
+            expect(tab.get_by_label("Console password", exact=True)).to_be_visible()
+            assert tab.evaluate("([a, b]) => Object.values(localStorage).every(v => !v.includes(a) && !v.includes(b))",
+                                [first, second])
+
+
 def main():
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="openlynx-console-")))
@@ -335,6 +435,7 @@ def main():
         stack.callback(browser.close)
         default_key = exercise(directory, upstream, browser)
         verify_retention(directory, browser, default_key)
+        verify_console_login(directory, browser)
     print("OpenLynx browser console smoke passed")
 
 

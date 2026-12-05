@@ -1,5 +1,6 @@
 //! SQLite persistence for the personal gateway.
 pub mod activity;
+pub mod password;
 pub mod resources;
 
 use crate::Error;
@@ -7,13 +8,17 @@ use nyro_config::gateway::{
     MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, validate_client_key,
 };
 use sqlx::{
-    Connection, SqliteConnection,
+    Connection, Sqlite, SqliteConnection, Transaction,
     sqlite::{SqliteConnectOptions, SqliteLockingMode, SqliteSynchronous},
 };
 use std::{fs, io, path::Path, time::Duration};
 
 const APPLICATION_ID: i64 = 0x4f4c5958; // OLYX
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
+const SETTINGS_V3: &str = "CREATE TABLE settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
+) STRICT";
 const SCHEMA: [&str; 8] = [
     "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT",
     "CREATE TABLE models (id TEXT PRIMARY KEY, api_base TEXT, api_key TEXT) STRICT",
@@ -32,27 +37,41 @@ const SCHEMA: [&str; 8] = [
     input_tokens INTEGER CHECK (input_tokens >= 0), output_tokens INTEGER CHECK (output_tokens >= 0),
     total_tokens INTEGER CHECK (total_tokens >= 0), service TEXT, method TEXT, tool TEXT
 ) STRICT",
+    // Match SQLite's canonical DDL after ALTER TABLE on the version 3 table.
     "CREATE TABLE settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
-) STRICT",
+, console_password_hash TEXT) STRICT",
     "CREATE INDEX logs_timestamp ON logs(timestamp_ms)",
     "CREATE INDEX logs_kind_id ON logs(kind, id)",
 ];
 
 enum Schema {
     Empty,
+    Version3,
     Current,
 }
 
 pub struct Store {
     db: SqliteConnection,
-    // A canceled resource commit can already be durable. Only close/reopen may reconcile it.
+    // A canceled commit can already be durable. Only close/reopen may reconcile it.
     write_pending: bool,
 }
 
 impl Store {
     pub async fn open(path: &Path, generate_key: impl FnOnce() -> String) -> Result<Self, Error> {
+        Self::open_with(path, Some(generate_key)).await
+    }
+
+    /// Acquire an initialized database. Offline password changes upgrade v3 in their own transaction.
+    pub async fn open_existing(path: &Path) -> Result<Self, Error> {
+        Self::open_with(path, None::<fn() -> String>).await
+    }
+
+    async fn open_with(
+        path: &Path,
+        generate_key: Option<impl FnOnce() -> String>,
+    ) -> Result<Self, Error> {
         let name = path.to_str().ok_or(Error::Storage)?;
         #[cfg(windows)]
         let network_or_device = matches!(path.components().next(),
@@ -69,7 +88,14 @@ impl Store {
         {
             return Err(Error::Storage);
         }
-        let empty = prepare_file(path)?;
+        let empty = if generate_key.is_some() {
+            prepare_file(path)?
+        } else {
+            if private_metadata(path).map_err(|_| Error::Storage)?.len() == 0 {
+                return Err(Error::Schema);
+            }
+            false
+        };
         let options = SqliteConnectOptions::new()
             .filename(path)
             .busy_timeout(Duration::from_millis(150))
@@ -82,7 +108,7 @@ impl Store {
                     .map_err(|_| Error::Schema)?;
             let schema = inspect_schema(&mut probe).await;
             probe.close().await.map_err(|_| Error::Storage)?;
-            if !matches!(schema?, Schema::Current) {
+            if matches!(schema?, Schema::Empty) {
                 return Err(Error::Schema);
             }
         }
@@ -98,7 +124,7 @@ impl Store {
         let options = options.journal_mode(sqlx::sqlite::SqliteJournalMode::Truncate);
         let mut db = SqliteConnection::connect_with(&options)
             .await
-            .map_err(|_| Error::Storage)?;
+            .map_err(opening_error)?;
         match initialize(&mut db, empty, generate_key).await {
             Ok(()) => Ok(Self {
                 db,
@@ -134,6 +160,18 @@ impl Store {
 
     pub async fn close(self) -> Result<(), Error> {
         self.db.close().await.map_err(|_| Error::Storage)
+    }
+}
+
+fn opening_error(error: sqlx::Error) -> Error {
+    let code = error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .and_then(|code| code.parse::<i32>().ok());
+    // The low byte of an extended SQLite error holds its primary code (BUSY = 5, LOCKED = 6).
+    match code.map(|code| code & 0xff) {
+        Some(5 | 6) => Error::Busy,
+        _ => Error::Storage,
     }
 }
 
@@ -210,8 +248,10 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
         "SELECT application_id, user_version, objects, matched
          FROM pragma_application_id(), pragma_user_version(), (
             SELECT count(*) AS objects, count(*) FILTER (
-                WHERE (type = 'table' AND sql IN (?, ?, ?, ?, ?, ?))
-                   OR (type = 'index' AND sql IN (?, ?))
+                WHERE (type = 'table' AND sql IN (?1, ?2, ?3, ?4, ?5,
+                    CASE (SELECT user_version FROM pragma_user_version())
+                        WHEN 3 THEN ?9 ELSE ?6 END))
+                   OR (type = 'index' AND sql IN (?7, ?8))
             ) AS matched
             FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
          )",
@@ -219,15 +259,20 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
     let identity: (i64, i64, i64, i64) = SCHEMA
         .iter()
         .fold(query, |query, ddl| query.bind(*ddl))
+        .bind(SETTINGS_V3)
         .fetch_one(db)
         .await
         .map_err(|_| Error::Schema)?;
     match identity {
         (0, 0, 0, 0) => Ok(Schema::Empty),
-        (APPLICATION_ID, VERSION, objects, matched)
+        (APPLICATION_ID, version @ (3 | VERSION), objects, matched)
             if objects == SCHEMA.len() as i64 && matched == objects =>
         {
-            Ok(Schema::Current)
+            Ok(if version == VERSION {
+                Schema::Current
+            } else {
+                Schema::Version3
+            })
         }
         _ => Err(Error::Schema),
     }
@@ -236,12 +281,12 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Schema, Error> {
 async fn initialize(
     db: &mut SqliteConnection,
     empty_file: bool,
-    generate_key: impl FnOnce() -> String,
+    generate_key: Option<impl FnOnce() -> String>,
 ) -> Result<(), Error> {
     let mut tx = db
         .begin_with("BEGIN EXCLUSIVE")
         .await
-        .map_err(|_| Error::Storage)?;
+        .map_err(opening_error)?;
     if empty_file {
         // Retain the new file's lock only after winning it, so competing starters release shared locks.
         sqlx::query("PRAGMA locking_mode = EXCLUSIVE")
@@ -264,12 +309,25 @@ async fn initialize(
                     .map_err(|_| Error::Storage)?;
             }
         }
-        Schema::Current => {}
+        Schema::Version3 => {
+            if generate_key.is_some() {
+                upgrade_v3(&mut tx).await?;
+            }
+        }
+        Schema::Current => {
+            password::read(&mut tx).await?;
+        }
         Schema::Empty => return Err(Error::Schema),
     }
-    activity::prune(&mut tx).await?;
+    if generate_key.is_some() {
+        activity::prune(&mut tx).await?;
+    } else {
+        activity::retention(&mut tx).await?;
+    }
     let mut state = read(&mut tx).await?;
-    if state.keys.is_empty() {
+    if state.keys.is_empty()
+        && let Some(generate_key) = generate_key
+    {
         let key = generate_key();
         validate_client_key(&key).map_err(|_| Error::Invalid)?;
         sqlx::query("INSERT INTO keys (id, secret) VALUES ('default', ?)")
@@ -281,6 +339,20 @@ async fn initialize(
     }
     state.compile().map_err(|_| Error::Schema)?;
     tx.commit().await.map_err(|_| Error::OutcomeUnknown)
+}
+
+async fn upgrade_v3(tx: &mut Transaction<'_, Sqlite>) -> Result<(), Error> {
+    let version = format!("PRAGMA user_version = {VERSION}");
+    for statement in [
+        "ALTER TABLE settings ADD COLUMN console_password_hash TEXT",
+        version.as_str(),
+    ] {
+        sqlx::query(statement)
+            .execute(&mut **tx)
+            .await
+            .map_err(|_| Error::Storage)?;
+    }
+    Ok(())
 }
 
 async fn read(db: &mut SqliteConnection) -> Result<StoredConfig, Error> {
@@ -471,6 +543,29 @@ mod tests {
         resume.send(()).unwrap();
         assert_eq!(store.settings().await.unwrap().log_retention_days, 7);
         assert_eq!(store.logs(None, None, 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_offline_password_write_rolls_back_the_v3_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.db");
+        let mut store = Store::open(&path, || "original".into()).await.unwrap();
+        sqlx::raw_sql(&format!("DROP TABLE settings; {SETTINGS_V3}; INSERT INTO settings (id) VALUES (1); PRAGMA user_version = 3"))
+            .execute(&mut store.db).await.unwrap();
+        store.close().await.unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut store = Store::open_existing(&path).await.unwrap();
+        sqlx::query("CREATE TEMP TRIGGER reject BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+            .execute(&mut store.db).await.unwrap();
+        assert!(matches!(
+            store.set_console_password(None).await,
+            Err(Error::Storage)
+        ));
+        store.close().await.unwrap();
+        assert!(
+            fs::read(&path).unwrap() == before,
+            "a failed password write committed the upgrade"
+        );
     }
 
     #[tokio::test]

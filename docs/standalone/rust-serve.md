@@ -14,7 +14,7 @@ Under **MCP**, add the upstream URL and the exact tool names clients may call. A
 
 When editing a resource in the console, leave its credential blank to keep it for the same destination. Selecting another provider or changing a custom model’s URL origin requires its API key. Changing an MCP server’s URL origin leaves it unauthenticated unless you enter a token for that server.
 
-To read a client key from a local terminal, supply its ID.
+With the default passwordless console, you can also read a client key from a local terminal by ID. If you enable a console password, management requests require a session cookie.
 
 ```sh
 curl -sS http://127.0.0.1:19530/console/api/v1/key-secret \
@@ -38,9 +38,29 @@ curl -sS http://127.0.0.1:19530/console/api/v1/models \
   -H 'Content-Type: application/json' --data-binary @model.json
 ```
 
-Clients can now use `my-chat` with the generated client key. The management API accepts local requests without a login. The connecting peer must be on loopback, the request must have a local host, and a browser's `Origin`, when present, must match the gateway origin.
+Clients can now use `my-chat` with the generated client key. The console always requires a loopback connection and a local host. A browser's `Origin`, when present, must match the gateway origin.
 
 A reverse proxy on loopback also appears local to the gateway. Forward only the gateway paths your clients need, such as `/v1/`, `/v1beta/`, or `/mcp/`, and keep `/console/` local.
+
+### Console password
+
+Local access is open by default. In **Settings**, enter the new password twice to enable login. To change it from the browser, sign in and enter the current password as well. Setting or changing the password signs out all browsers. Sessions expire after 12 hours or when the gateway restarts. When 64 sessions are active, a new login signs out the oldest one. LLM and MCP clients continue to use their own API keys.
+
+If you forget the password, stop the gateway that owns the SQLite file. Run one of these commands on the host, then restart the gateway.
+
+```sh
+openlynx console passwd          # Set a new password using two hidden prompts
+openlynx console passwd --clear  # Restore passwordless local console access
+```
+
+Both commands use the existing `~/.openlynx/openlynx.db`. Add `--database PATH` to operate on a different file. Local recovery requires access to the file and works without the current password.
+
+| Request under `/console/api/v1/` | Result |
+|---|---|
+| `GET session` | Returns `password_set` and `authenticated`. |
+| `POST session` | Send `{"password":"…"}` to sign in. Success sets an HttpOnly, SameSite=Strict session cookie. |
+| `DELETE session` | Signs out the current browser. |
+| `PUT password` | Send `new_password` and, when a password is set, `current_password` with a valid session. Success returns 204. |
 
 ### Managing resources
 
@@ -214,6 +234,8 @@ Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new rev
 ## Local verification
 
 Build once with `make openlynx` (Rust, Node.js 22.13+ and pnpm 11). On systems without Make, run `pnpm -C webui-new install --frozen-lockfile`, `pnpm -C webui-new build`, then `cargo build --locked -p nyro --bin openlynx`. Rebuild the frontend after UI edits and then rebuild the binary. The binary embeds the resulting files. Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
+
+On Unix, run `python3 tests/openlynx_console_cli.py` to exercise offline password recovery through a terminal with hidden input.
 
 For browser acceptance, install Python Playwright and Chromium with `python3 -m pip install playwright` and `python3 -m playwright install chromium`, then run `python3 tests/openlynx_console_smoke.py`. The test starts a temporary database and a loopback upstream.
 

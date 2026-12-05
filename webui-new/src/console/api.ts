@@ -36,6 +36,15 @@ export interface Resource {
 }
 export interface CatalogProvider { id: string; name: string; models: string[] }
 interface Settings { log_retention_days: number }
+export interface Session { password_set: boolean; authenticated: boolean }
+
+export const loginRequiredEvent = "openlynx:login-required";
+
+export class ConsoleApiError extends Error {
+  constructor(readonly status: number, readonly code: string | undefined, message: string) {
+    super(message);
+  }
+}
 
 async function send(path: string, init: RequestInit) {
   const response = await fetch("/console/api/v1/" + path, {
@@ -43,7 +52,11 @@ async function send(path: string, init: RequestInit) {
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    throw new Error(body?.error?.message ?? body?.error?.code ?? ("HTTP " + response.status));
+    const code = body?.error?.code;
+    if (response.status === 401 && code === "login_required" && !init.signal?.aborted) {
+      window.dispatchEvent(new Event(loginRequiredEvent));
+    }
+    throw new ConsoleApiError(response.status, code, body?.error?.message ?? code ?? ("HTTP " + response.status));
   }
   return response;
 }
@@ -54,6 +67,22 @@ async function api<T>(path: string, init: RequestInit): Promise<T> {
 
 function read<T>(path: string, signal: AbortSignal) {
   return api<T>(path, { signal });
+}
+
+export function getSession(signal: AbortSignal) {
+  return read<Session>("session", signal);
+}
+
+export function signIn(password: string) {
+  return api<Session>("session", { method: "POST", body: JSON.stringify({ password }) });
+}
+
+export async function signOut() {
+  await send("session", { method: "DELETE" });
+}
+
+export async function savePassword(newPassword: string, currentPassword?: string) {
+  await send("password", { method: "PUT", body: JSON.stringify({ new_password: newPassword, current_password: currentPassword }) });
 }
 
 export function listResources(kind: ResourceKind, signal: AbortSignal) {

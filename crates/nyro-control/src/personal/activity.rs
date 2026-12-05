@@ -221,7 +221,7 @@ fn decode_log(row: SqliteRow) -> Result<Log, sqlx::Error> {
     })
 }
 
-async fn retention(db: &mut SqliteConnection) -> Result<(Settings, i64), Error> {
+pub(super) async fn retention(db: &mut SqliteConnection) -> Result<(Settings, i64), Error> {
     let rows: Vec<(i64, u32, i64)> = sqlx::query_as(
         "SELECT id, log_retention_days,
                 CAST(unixepoch('subsec') * 1000 AS INTEGER) - log_retention_days * 86400000
