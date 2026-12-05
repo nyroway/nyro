@@ -16,6 +16,8 @@ function replaceSession(client: QueryClient, session: Session) {
 
 function WorkspaceCache({ children }: { children: ReactNode }) {
   const [client] = useState(() => new QueryClient({ defaultOptions: { queries: {
+    // A browser offline event can leave the local gateway reachable.
+    networkMode: "always",
     retry: (count, error) => count < 1 && !(error instanceof ConsoleApiError && error.status === 401),
   } } }));
   useEffect(() => () => client.clear(), [client]);

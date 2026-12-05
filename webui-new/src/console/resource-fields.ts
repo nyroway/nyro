@@ -9,7 +9,7 @@ export function modelName(id: string) {
 interface ResourceView {
   title: string;
   subtitle: string;
-  columns: [string, string];
+  columns: [string, string | string[]];
   details: [string, string | string[]][];
 }
 
@@ -24,9 +24,10 @@ export function viewResource(kind: ResourceKind, row: Resource, catalog: Catalog
   }
   if (kind === "providers") {
     const provider = catalog.find(p => p.id === row.id);
+    const models = provider?.models ?? [];
     return { title: provider?.name ?? row.id, subtitle: row.id,
-      columns: [c.configured, provider?.models.join(", ") ?? "—"],
-      details: [["ID", row.id], [c.upstreamKey, c.configured], [c.availableModels, provider?.models.join(", ") ?? "—"]] };
+      columns: [c.configured, models],
+      details: [["ID", row.id], [c.upstreamKey, c.configured], [c.availableModels, models.length ? models : "—"]] };
   }
   if (kind === "mcps") {
     const endpoint = "/mcp/" + encodeURIComponent(row.id);

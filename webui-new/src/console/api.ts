@@ -89,8 +89,14 @@ export function listResources(kind: ResourceKind, signal: AbortSignal) {
   return read<Resource[]>(kind, signal);
 }
 
+export const catalogKey = ["console", "catalog"] as const;
+
 export function getCatalog(signal: AbortSignal) {
   return read<CatalogProvider[]>("provider-catalog", signal);
+}
+
+export function refreshCatalog() {
+  return api<CatalogProvider[]>("provider-catalog/refresh", { method: "POST" });
 }
 
 export async function getKeySecret(id: string, signal: AbortSignal) {

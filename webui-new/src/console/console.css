@@ -135,8 +135,10 @@ tbody tr:hover, tbody tr:focus-within { background: #f8f8fa; }
 .drawer-body dt { color: var(--muted); }
 .drawer-body dd { overflow-wrap: anywhere; }
 .resource-heading, .form-actions, .resource-tabs { display: flex; align-items: center; gap: 9px; }
-.resource-heading { justify-content: space-between; align-items: flex-start; }
+.resource-heading { flex-wrap: wrap; justify-content: space-between; align-items: flex-start; }
 .resource-heading .button { flex: none; }
+.toolbar [role=status] { color: var(--muted); font-size: 12px; }
+.model-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .resource-tabs { border-bottom: 1px solid var(--line); margin: -6px 0 15px; gap: 18px; }
 .resource-tabs a { padding: 6px 2px 8px; border-bottom: 2px solid transparent; color: var(--muted); }
 .resource-tabs a[aria-current=page] { border-color: #797982; color: var(--ink); }
@@ -157,8 +159,10 @@ tbody tr:hover, tbody tr:focus-within { background: #f8f8fa; }
 .tool-fields legend { margin-bottom: 5px; padding: 0; font-size: 12px; }
 .tool-entry { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .tool-entry textarea { resize: vertical; }
-.tool-names { margin: 0; padding: 0; list-style: none; }
-.tool-names li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-names, .model-names { margin: 0; padding: 0; list-style: none; }
+.tool-names li, .model-names li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.model-names { max-height: min(50vh, 380px); overflow: auto; }
+.model-names li + li { margin-top: 4px; }
 .form-actions { flex-wrap: wrap; margin-top: 16px; }
 .resource-fields .form-actions { margin-top: 0; }
 .button.danger, .drawer-body .form-error, .form-error { color: #963e36; }

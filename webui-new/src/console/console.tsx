@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, FileText, Grid2X2, House, KeyRound, LogOut, Menu, Plug, RefreshCw, Search, Server, Settings2 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import logo from "../assets/logos/NYRO-logo.png";
@@ -8,7 +8,7 @@ import { copy, type Copy } from "./copy";
 import { Overview } from "./overview";
 import { Logs } from "./request-logs";
 import { Resources } from "./resources";
-import { signOut, type ResourceKind, type Session } from "./api";
+import { catalogKey, refreshCatalog, signOut, type ResourceKind, type Session } from "./api";
 import { SessionGate } from "./session";
 import { Settings } from "./settings";
 import "./console.css";
@@ -46,6 +46,13 @@ function Workspace({ c, locale, language, session, lock }: {
   const location = useLocation();
   const client = useQueryClient();
   const fetching = useIsFetching({ queryKey: ["console"] });
+  const catalogRefresh = useMutation({
+    mutationFn: refreshCatalog, networkMode: "always",
+    onSuccess: async catalog => {
+      await client.cancelQueries({ queryKey: catalogKey });
+      client.setQueryData(catalogKey, catalog);
+    },
+  });
   const titles: Record<string, string> = { "/models": c.models, "/models/providers": c.providers, "/mcps": "MCP",
     "/keys": c.keys, "/logs": c.logs, "/settings": c.settings };
   const title = titles[location.pathname] ?? c.overview;
@@ -114,7 +121,7 @@ function Workspace({ c, locale, language, session, lock }: {
           <RefreshCw />{c.refresh}</button></div></header>
       <main key={location.pathname}><Routes><Route index element={<Overview c={c} locale={locale} />} />
         {resourcePages.map(([path, kind]) => <Route key={path} path={path}
-          element={<Resources kind={kind} c={c} />} />)}
+          element={<Resources kind={kind} c={c} catalogRefresh={catalogRefresh} />} />)}
         <Route path="logs" element={<Logs c={c} locale={locale} />} />
         <Route path="settings" element={<Settings c={c} passwordSet={session.password_set} onPasswordSaved={lock} />} /></Routes></main>
       <footer><span><Server />SQLite</span><span>{c.access}</span></footer></div>

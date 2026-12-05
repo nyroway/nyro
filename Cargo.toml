@@ -31,6 +31,7 @@ anyhow.workspace = true
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 http-body = "1"
+reqwest.workspace = true
 tempfile = "3"
 rand = "0.8"
 rpassword = "7.5.5"

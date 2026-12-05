@@ -1,5 +1,7 @@
 //! Offline provider catalog. Model IDs are suggestions, never an allowlist.
 
+pub mod catalog;
+
 pub struct Provider {
     pub id: &'static str,
     pub name: &'static str,

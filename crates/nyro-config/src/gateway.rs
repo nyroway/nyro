@@ -11,6 +11,7 @@ use std::{
 };
 
 pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
+const MAX_RESOURCE_ID_BYTES: usize = 2048;
 const LOCAL_SUBJECT: &str = "local";
 const DEFAULT_UPSTREAM_KEY_ENV: &str = "OPENLYNX_API_KEY";
 
@@ -183,7 +184,7 @@ impl StoredConfig {
             .chain(self.mcps.iter().map(|m| &m.id))
             .chain(self.keys.keys());
         ensure!(
-            ids.all(|id| (1..=2048).contains(&id.len())
+            ids.all(|id| (1..=MAX_RESOURCE_ID_BYTES).contains(&id.len())
                 && !matches!(id.as_str(), "." | "..")
                 && !id.chars().any(char::is_control)),
             "Resource id must be URL-addressable and at most 2048 bytes."
@@ -381,6 +382,12 @@ fn model_id(id: &str) -> Result<(&str, &str)> {
         "invalid model ID"
     );
     Ok((namespace, name))
+}
+
+/// Check a validated catalog suggestion against the console ID limit and the provider's model path.
+pub fn accepts_catalog_model(provider: &str, model: &str) -> bool {
+    provider.len() + 1 + model.len() <= MAX_RESOURCE_ID_BYTES
+        && (provider != "google" || llm::valid_gemini_upstream_model(model))
 }
 
 fn required_env(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Result<String> {

@@ -140,7 +140,12 @@ impl TryFrom<String> for EndpointPath {
     }
 }
 
-pub(super) fn valid_gemini_model(name: &str) -> bool {
+/// A native Gemini backend accepts a model name or the corresponding `models/<name>` resource.
+pub fn valid_gemini_upstream_model(model: &str) -> bool {
+    valid_gemini_model(model.strip_prefix("models/").unwrap_or(model))
+}
+
+fn valid_gemini_model(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && name
             .bytes()

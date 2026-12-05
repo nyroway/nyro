@@ -4,9 +4,9 @@ The released legacy Server and desktop applications support **SQLite** (default)
 
 The experimental root binary uses `nyro-control` for two dedicated stores. A personal gateway opens SQLite by default. Supplying `--admin-token-file` with `--database` or `--postgres-url-file` selects the resource control database. The resource control plane has its own PostgreSQL DDL. [Gateway startup](../standalone/rust-serve.md) · [Resource control PostgreSQL schema](../../deploy/schema/control-postgres.sql)
 
-## Personal SQLite gateway, schema version 4
+## Personal SQLite gateway, schema version 5
 
-`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 4`, and verifies the identity, tables and indexes on reopen. Starting the gateway with a verified version 3 database adds the optional password column in one transaction and preserves existing data. An offline password change on a version 3 file commits this upgrade together with the change. For earlier development schemas, select a fresh path with `--database`. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
+`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 5`, and verifies the identity, tables and indexes on reopen. Starting the gateway with a verified version 3 or 4 database adds the missing settings columns in one transaction and preserves existing data. An offline password change on either version commits this upgrade together with the change. For earlier development schemas, select a fresh path with `--database`. [Schema and storage code](../../crates/nyro-control/src/personal.rs)
 
 The four resource tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 
@@ -34,6 +34,8 @@ The first transaction creates the schema and saves the generated default client 
 `logs_timestamp` indexes expiry by `timestamp_ms`. `logs_kind_id` indexes `(kind, id)` for filtered pages. The summary aggregates retained rows directly. `settings` stores one row with `id INTEGER PRIMARY KEY CHECK (id = 1)`. Its `log_retention_days INTEGER NOT NULL DEFAULT 7` holds a positive number of days. Saving the retention period prunes expired logs in the same transaction. [Request history and settings](../standalone/rust-serve.md#request-history-and-settings)
 
 `settings.console_password_hash TEXT` is either NULL (local passwordless access) or a salted Argon2id hash. The gateway keeps browser sessions in memory. Password changes use a dedicated operation, and the settings API exposes only the retention period. [Console password](../standalone/rust-serve.md#console-password)
+
+`settings.provider_catalog TEXT` holds the last validated model suggestions as a JSON array of built-in provider IDs, display names and model IDs. A manual refresh replaces this value in one transaction. A NULL or unusable cache selects the bundled suggestions. [Provider catalog](../standalone/rust-serve.md#model-suggestions)
 
 ## Resource control database: schema version 2
 

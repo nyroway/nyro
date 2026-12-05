@@ -168,6 +168,90 @@ def configure_mcp(page, listen, key, url):
     nav.get_by_role("link", name="Overview").click()
 
 
+def verify_catalog_refresh(page, listen):
+    path = "**/console/api/v1/provider-catalog"
+    refresh_path = path + "/refresh"
+    previous = request(listen, "GET", "/console/api/v1/provider-catalog")
+    models = [f"fixture/refreshed-{n:03d}" for n in range(372)]
+    models[-1] += "-" + "extended-" * 16 + "model"
+    updated = [{**provider, "models": models} if provider["id"] == "openrouter" else provider
+               for provider in previous]
+    reads, refreshes = [], []
+    page.route(refresh_path, lambda route: refreshes.append(route))
+    # Start with an empty browser query cache and an offline browser event; loopback still works.
+    page.goto(f"http://127.0.0.1:{listen}/console/")
+    nav = page.get_by_role("navigation", name="Navigation")
+    expect(nav).to_be_visible()
+    page.evaluate("window.dispatchEvent(new Event('offline'))")
+    nav.get_by_role("link", name="Models").click()
+    expect(page.get_by_role("button", name="example/unlisted", exact=True)).to_be_visible()
+    page.get_by_role("link", name="Providers", exact=True).click()
+    row = page.get_by_role("row").filter(has=page.get_by_role("button", name="OpenRouter", exact=True))
+    expect(row).to_contain_text(next(p["models"][0] for p in previous if p["id"] == "openrouter"))
+    # Hold a local read that began before the manual refresh.
+    page.route(path, lambda route: reads.append(route))
+    with page.expect_request(path):
+        page.get_by_role("button", name="Refresh", exact=True).click()
+    assert not refreshes
+    refresh = page.get_by_role("button", name="Refresh catalog", exact=True)
+    expect(refresh).to_be_enabled()
+    with page.expect_request(refresh_path) as sent:
+        refresh.press("Enter")
+    assert sent.value.method == "POST" and sent.value.post_data is None
+    expect(page.get_by_role("button", name="Refreshing catalog…")).to_be_disabled()
+    refreshes.pop().fulfill(json=updated)
+    expect(page.get_by_role("status")).to_have_text("Catalog refreshed")
+    reads.pop().fulfill(json=previous)
+    expect(page.get_by_role("button", name="Refresh", exact=True)).to_be_enabled()
+    expect(row).to_contain_text(models[0])
+    expect(row).to_contain_text("370 more")
+    expect(row).not_to_contain_text(models[-1])
+    search = page.get_by_role("searchbox", name="Search this list")
+    search.fill(models[-1])
+    row.get_by_role("button", name="OpenRouter").click()
+    dialog = page.get_by_role("dialog")
+    suggestions = dialog.get_by_role("list", name="Suggested models").get_by_role("listitem")
+    expect(suggestions).to_have_count(372)
+    page.set_viewport_size({"width": 390, "height": 844})
+    suggestions.last.scroll_into_view_if_needed()
+    expect(suggestions.last).to_have_text(models[-1])
+    expect(suggestions.last).to_be_in_viewport()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 1280, "height": 720})
+    search.fill("")
+
+    page.get_by_role("button", name="中文", exact=True).click()
+    expect(page.get_by_role("status")).to_have_text("目录已刷新")
+    expect(row).to_contain_text("另有 370 个")
+    with page.expect_request(refresh_path):
+        page.get_by_role("button", name="刷新目录", exact=True).click()
+    expect(page.get_by_role("button", name="正在刷新目录…")).to_be_disabled()
+    refreshes.pop().fulfill(status=502, json={"error": {"code": "catalog_refresh_failed"}})
+    expect(page.get_by_role("alert")).to_contain_text("刷新目录失败")
+    expect(row).to_contain_text(models[0])
+    page.get_by_role("button", name="EN", exact=True).click()
+    expect(page.get_by_role("alert")).to_contain_text("Could not refresh the catalog")
+
+    # The form must see the successful response even while its next local read is outstanding.
+    nav.get_by_role("link", name="Models").click()
+    expect(page.get_by_role("button", name="example/unlisted", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Add model").click()
+    model = dialog.get_by_label("Configuration ID")
+    model.fill("openrouter/")
+    options = dialog.locator("datalist option")
+    expect(options).to_have_count(372)
+    expect(options.last).to_have_attribute("value", "openrouter/" + models[-1])
+    page.unroute(path)
+    for read in reads:
+        read.fulfill(json=updated)
+    page.unroute(refresh_path)
+    model.fill("openrouter/fixture/hand-entered")
+    dialog.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("button", name="fixture/hand-entered", exact=True)).to_be_visible()
+    page.evaluate("window.dispatchEvent(new Event('online'))")
+
+
 def verify_destination_edits(page, listen, url):
     nav = page.get_by_role("navigation", name="Navigation")
     dialog = page.get_by_role("dialog")
@@ -217,6 +301,7 @@ def exercise(directory, upstream, browser):
         expect(page.get_by_text(origin + "/v1", exact=True)).to_be_visible()
         url = f"http://127.0.0.1:{upstream.server_port}"
         key = configure_llm(page, listen, url)
+        verify_catalog_refresh(page, listen)
         configure_mcp(page, listen, key, url)
         request(listen, "POST", "/v1/chat/completions", {"model": PUBLIC_MODEL,
                 "messages": [{"role": "user", "content": "private-usage-fixture"}]}, key=key)
