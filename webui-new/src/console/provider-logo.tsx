@@ -77,28 +77,21 @@ export function ProviderTile({
 }) {
   const isCustom = kind === "custom" || provider === "openlynx";
   const key = isCustom ? null : resolveKey(provider);
-  const [markup, setMarkup] = useState(() => (key ? cache.get(key) ?? "" : ""));
+  const [loaded, setLoaded] = useState<{ key: string; svg: string } | null>(null);
+  const markup = !key ? "" : (cache.get(key) ?? (loaded?.key === key ? loaded.svg : ""));
 
   useEffect(() => {
-    if (!key) {
-      setMarkup("");
-      return;
-    }
-    const hit = cache.get(key);
-    if (hit) {
-      setMarkup(hit);
-      return;
-    }
+    if (!key || cache.has(key)) return;
     let cancelled = false;
     loaderMap[key]()
       .then(raw => {
         if (cancelled) return;
         const normalized = normalizeSvg(raw, key);
         cache.set(key, normalized);
-        setMarkup(normalized);
+        setLoaded({ key, svg: normalized });
       })
       .catch(() => {
-        if (!cancelled) setMarkup("");
+        // Fallback tile icon remains shown if SVG fails to load.
       });
     return () => {
       cancelled = true;

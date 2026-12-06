@@ -15,21 +15,29 @@ interface CommandItem {
   run: () => void;
 }
 
-export function CommandPalette({
-  open,
-  onClose,
-  c,
-  resolvedTheme,
-  toggleTheme,
-  toggleRail,
-}: {
-  open: boolean;
+interface PaletteProps {
   onClose: () => void;
   c: Copy;
   resolvedTheme: "dark" | "light";
   toggleTheme: () => void;
   toggleRail: () => void;
-}) {
+}
+
+export function CommandPalette({
+  open,
+  ...props
+}: PaletteProps & { open: boolean }) {
+  if (!open) return null;
+  return <CommandPaletteDialog {...props} />;
+}
+
+function CommandPaletteDialog({
+  onClose,
+  c,
+  resolvedTheme,
+  toggleTheme,
+  toggleRail,
+}: PaletteProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
@@ -81,15 +89,12 @@ export function CommandPalette({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) {
-      setQuery("");
-      setActive(0);
-      dialog.showModal();
-      inputRef.current?.focus();
-    } else if (!open && dialog.open) {
-      dialog.close();
-    }
-  }, [open]);
+    dialog.showModal();
+    inputRef.current?.focus();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
 
   function runAt(index: number) {
     const item = filtered[index];

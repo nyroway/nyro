@@ -14,31 +14,34 @@ function readInitialTheme(): ThemeMode {
   return "dark";
 }
 
-function resolveTheme(mode: ThemeMode): "dark" | "light" {
-  if (mode !== "system") return mode;
+function readSystemTheme(): "dark" | "light" {
   return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
 export function useTheme() {
   const [mode, setMode] = useState<ThemeMode>(readInitialTheme);
-  const [resolved, setResolved] = useState<"dark" | "light">(() => resolveTheme(readInitialTheme()));
+  const [systemTheme, setSystemTheme] = useState<"dark" | "light">(readSystemTheme);
+  const resolved: "dark" | "light" = mode === "system" ? systemTheme : mode;
 
   useEffect(() => {
-    const apply = () => {
-      const next = resolveTheme(mode);
-      setResolved(next);
-      document.documentElement.dataset.theme = next;
-    };
-    apply();
+    document.documentElement.dataset.theme = resolved;
+  }, [resolved]);
+
+  useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, mode);
     } catch {
       /* ignore */
     }
+  }, [mode]);
+
+  useEffect(() => {
     if (mode !== "system") return;
     const mq = window.matchMedia?.("(prefers-color-scheme: light)");
-    mq?.addEventListener("change", apply);
-    return () => mq?.removeEventListener("change", apply);
+    if (!mq) return;
+    const onChange = () => setSystemTheme(mq.matches ? "light" : "dark");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
   }, [mode]);
 
   const toggle = () => setMode(resolved === "dark" ? "light" : "dark");
