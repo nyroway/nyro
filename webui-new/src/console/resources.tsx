@@ -1,23 +1,35 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
-import { Building2, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, RefreshCw, Search } from "lucide-react";
+import {
+  Building2, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, RefreshCw, Search,
+} from "lucide-react";
 import { NavLink } from "react-router-dom";
-import { catalogKey, ConsoleApiError, deleteResource, getCatalog, getKeySecret, listResources, saveResource,
-  type CatalogProvider, type Resource, type ResourceKind } from "./api";
+import {
+  catalogKey, ConsoleApiError, deleteResource, getCatalog, getKeySecret, listResources, saveResource,
+  type CatalogProvider, type Resource, type ResourceKind,
+} from "./api";
 import type { Copy } from "./copy";
 import { Drawer } from "./drawer";
+import { ProviderTile } from "./provider-logo";
 import { QueryError } from "./request-logs";
-import { viewResource } from "./resource-fields";
+import { modelName, viewResource } from "./resource-fields";
 import { ResourceForm } from "./resource-form";
+import { useToast } from "./toast-context";
 
-type Selection = { mode: "create" } | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
+type Selection =
+  | { mode: "create" }
+  | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
   | { mode: "copy"; row: Resource; secret: string };
 
 function ModelPreview({ models, c }: { models: string[]; c: Copy }) {
   const shown = models.slice(0, 2);
   const more = models.length - shown.length;
-  return <><span className="model-preview">{shown.join(", ") || "—"}</span>
-    {more > 0 && <small>{c.moreModels.replace("{n}", String(more))}</small>}</>;
+  return (
+    <>
+      <span className="model-preview">{shown.join(", ") || "—"}</span>
+      {more > 0 && <small className="model-more">{c.moreModels.replace("{n}", String(more))}</small>}
+    </>
+  );
 }
 
 async function copyClientKey(id: string, signal: AbortSignal) {
@@ -52,48 +64,65 @@ export function Resources({ kind, c, catalogRefresh }: {
     const timer = window.setTimeout(() => setCopied(null), 2000);
     return () => window.clearTimeout(timer);
   }, [copied]);
+
   const client = useQueryClient();
+  const notify = useToast();
   const list = useQuery({ queryKey: ["console", "list", kind], queryFn: ({ signal }) => listResources(kind, signal) });
   const modelSection = kind === "models" || kind === "providers";
   const catalog = useQuery({ queryKey: catalogKey, queryFn: ({ signal }) => getCatalog(signal), enabled: modelSection });
+  const configuredProviders = useQuery({
+    queryKey: ["console", "provider-creds"],
+    queryFn: ({ signal }) => listResources("providers", signal),
+    enabled: kind === "models" && selection?.mode === "create",
+  });
+
   const config = {
     models: { title: c.models, description: c.modelsIntro, add: c.addModel, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
     providers: { title: c.providers, description: c.providersIntro, add: c.addProvider, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
     mcps: { title: c.mcpServers, description: c.mcpIntro, add: c.addServer, icon: Plug, headers: [c.server, c.allowedTools, c.upstreamUrl] },
     keys: { title: c.keys, description: c.keysIntro, add: c.addKey, icon: KeyRound, headers: [c.keyId, c.keyAccess, c.clientKey] },
   }[kind];
+
   const rows = list.data ?? [];
   const providers = catalog.data ?? [];
   const term = search.trim().toLowerCase();
-  const entries = rows.map(row => ({ row, view: viewResource(kind, row, providers, c) }))
+  const entries = rows
+    .map(row => ({ row, view: viewResource(kind, row, providers, c) }))
     .filter(({ row, view }) => !term || [row.id, view.title, ...view.columns].flat().some(value => value.toLowerCase().includes(term)));
   const row = selection && "row" in selection ? selection.row : undefined;
   const detail = row && viewResource(kind, row, providers, c);
   const failed = [list, ...(modelSection ? [catalog] : [])].find(query => query.isError);
+  const origin = import.meta.env.DEV ? import.meta.env.DEV_GATEWAY_ORIGIN : window.location.origin;
 
   function open(next: Selection | null) {
     activeCopy.current?.abort();
     setError("");
     select(next);
   }
-  async function copyKey(row: Resource) {
+
+  async function copyKey(targetRow: Resource) {
     activeCopy.current?.abort();
     const request = new AbortController();
     activeCopy.current = request;
     setCopied(null);
     setError("");
     try {
-      const manual = await copyClientKey(row.id, request.signal);
+      const manual = await copyClientKey(targetRow.id, request.signal);
       if (request.signal.aborted) return;
-      if (manual === undefined) setCopied(row.id);
-      else select({ mode: "copy", row, secret: manual });
+      if (manual === undefined) {
+        setCopied(targetRow.id);
+        notify(c.copied);
+      } else {
+        select({ mode: "copy", row: targetRow, secret: manual });
+      }
     } catch (cause) {
       if (!request.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       if (activeCopy.current === request) activeCopy.current = null;
     }
   }
-  async function write(operation: () => Promise<Resource | void>) {
+
+  async function write(operation: () => Promise<Resource | void>, toastMessage?: string) {
     if (busy) return;
     setBusy(true);
     setError("");
@@ -101,6 +130,7 @@ export function Resources({ kind, c, catalogRefresh }: {
       await operation();
       setCopied(null);
       select(null);
+      if (toastMessage) notify(toastMessage);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -109,59 +139,404 @@ export function Resources({ kind, c, catalogRefresh }: {
     }
   }
 
-  return <section className="list-page">
-    <header className="page-heading resource-heading"><div><h1>{config.title}</h1><p>{config.description}</p></div>
-      <div className="actions">
-        {kind === "providers" && <button className="button" disabled={catalogRefresh.isPending} onClick={() => catalogRefresh.mutate()}>
-          <RefreshCw />{catalogRefresh.isPending ? c.refreshingCatalog : c.refreshCatalog}</button>}
-        <button className="button primary" disabled={!list.data || (modelSection && !catalog.data) || busy}
-          onClick={() => open({ mode: "create" })}><Plus />{config.add}</button></div></header>
-    {modelSection && <nav className="resource-tabs" aria-label={c.modelViews}>
-      <NavLink to="/models" end>{c.models}</NavLink><NavLink to="/models/providers">{c.providers}</NavLink></nav>}
-    <div className="toolbar"><label className="list-search"><Search /><input type="search" aria-label={c.searchEntries}
-      placeholder={c.searchEntries} value={search} onChange={e => setSearch(e.target.value)} /></label>
-      {kind === "providers" && <span role="status">{catalogRefresh.isSuccess && c.catalogRefreshed}</span>}
-      {kind === "providers" && catalogRefresh.isError && <span role="alert" className="form-error">
-        {catalogRefresh.error instanceof ConsoleApiError && catalogRefresh.error.code === "catalog_refresh_in_progress"
-          ? c.catalogRefreshInProgress : c.catalogRefreshFailed}</span>}</div>
-    {error && !selection && <p role="alert" className="form-error">{error}</p>}
-    {failed?.error ? <QueryError error={failed.error} retry={() => void failed.refetch()} c={c} /> :
-      list.isPending || (modelSection && catalog.isPending) ? <p className="loading" role="status">{c.loading}</p> :
-      <div className="panel">{entries.length ? <div className="table-scroll"><table>
-        <thead><tr>{config.headers.map((header, index) => <th key={header} className={index === (kind === "keys" ? 1 : 2) ? "optional-col" : undefined}>{header}</th>)}
-          <th><span className="visually-hidden">{c.details}</span></th></tr></thead>
-        <tbody>{entries.map(({ row, view }) => <tr key={row.id} onClick={() => open({ mode: "detail", row })}>
-          <td><button className="target" aria-label={view.title} onClick={e => { e.stopPropagation(); open({ mode: "detail", row }); }}>
-            <span className={"plate " + kind}><config.icon /></span><span><strong>{view.title}</strong>{view.subtitle && <small>{view.subtitle}</small>}</span>
-          </button></td><td className={kind === "keys" ? "optional-col" : undefined}>{view.columns[0]}</td>
-          {kind === "keys" ? <td><div className="client-key-cell"><span aria-label={c.hidden}>••••••••</span><button className="button copy-button" onClick={e => {
-            e.stopPropagation(); void copyKey(row);
-          }}>{copied === row.id ? <Check /> : <CopyIcon />}<span aria-live="polite">{copied === row.id ? c.copied : c.copyKey}</span></button></div></td> :
-            <td className="optional-col">{Array.isArray(view.columns[1])
-              ? <ModelPreview models={view.columns[1]} c={c} /> : view.columns[1]}</td>}<td><ChevronRight /></td></tr>)}</tbody>
-      </table></div> : <div className="feedback"><config.icon /><strong>{term ? c.noResults : c.noResources}</strong></div>}</div>}
-    {selection && <Drawer title={selection.mode === "delete" ? c.confirmDelete :
-      selection.mode === "rotate" ? c.rotateTitle : selection.mode === "copy" ? c.copyKey : selection.mode === "create" ? config.add : detail?.title ?? config.title}
-      closeLabel={c.close} busy={busy} onClose={() => open(null)}>
-      {selection.mode === "copy" && <><strong>{selection.row.id}</strong><p>{c.manualKey}</p>
-        <output aria-label={c.clientKey} className="key-secret" tabIndex={0}>{selection.secret}</output>
-        <button className="button" onClick={() => open(null)}>{c.done}</button></>}
-      {(selection.mode === "create" || selection.mode === "edit") && <ResourceForm kind={kind} row={row} rows={rows} catalog={providers}
-        busy={busy} c={c} cancel={() => open(null)} onSave={body => void write(() => saveResource(kind, row?.id, body))} />}
-      {selection.mode === "detail" && detail && <><dl>{detail.details.map(([name, value]) =>
-        <div key={name}><dt>{name}</dt><dd>{Array.isArray(value) ?
-          <ul className={kind === "providers" ? "model-names" : "tool-names"} aria-label={name} tabIndex={kind === "providers" ? 0 : undefined}>
-            {value.map(item => <li key={item}>{item}</li>)}</ul> : value}</dd></div>)}</dl><div className="form-actions">
-        <button className="button" onClick={() => open({ mode: "edit", row: selection.row })}>{c.edit}</button>
-        {kind === "keys" && <button className="button" onClick={() => open({ mode: "rotate", row: selection.row })}>{c.rotate}</button>}
-        <button className="button danger" onClick={() => open({ mode: "delete", row: selection.row })}>{c.remove}</button></div></>}
-      {(selection.mode === "delete" || selection.mode === "rotate") && <><strong>{selection.row.id}</strong>
-        <p>{selection.mode === "delete" ? c.deleteNote : c.rotateHint}</p><div className="form-actions">
-          <button className="button danger" disabled={busy} onClick={() => void write(() => selection.mode === "delete" ?
-            deleteResource(kind, selection.row.id) : saveResource("keys", selection.row.id, { id: selection.row.id, rotate: true }))}>
-            {selection.mode === "delete" ? c.remove : c.rotate}</button>
-          <button className="button" disabled={busy} onClick={() => open({ mode: "detail", row: selection.row })}>{c.cancel}</button></div></>}
-      {error && <p role="alert" className="form-error">{error}</p>}
-    </Drawer>}
-  </section>;
+  async function connectProviderInline(providerId: string, apiKey: string) {
+    await saveResource("providers", undefined, { id: providerId, api_key: apiKey });
+    await client.invalidateQueries({ queryKey: ["console", "provider-creds"] });
+    void client.invalidateQueries({ queryKey: ["console", "list", "providers"] });
+    void client.invalidateQueries({ queryKey: ["console", "resources"] });
+    notify(c.connectedBadge);
+  }
+
+  async function batchAddModels(ids: string[]) {
+    if (!ids.length) return;
+    await write(async () => {
+      for (const modelId of ids) {
+        await saveResource("models", undefined, { id: modelId });
+      }
+    }, c.saved);
+  }
+
+  function renderIcon(itemRow: Resource) {
+    if (kind === "models") {
+      const ns = modelName(itemRow.id).provider;
+      return <ProviderTile provider={ns} kind={ns === "openlynx" ? "custom" : "model"} />;
+    }
+    if (kind === "providers") {
+      return <ProviderTile provider={itemRow.id} kind="model" />;
+    }
+    if (kind === "mcps") {
+      return <ProviderTile provider={`${itemRow.id} ${itemRow.url ?? ""}`} kind="mcp" />;
+    }
+    return <span className="tile" aria-hidden="true"><KeyRound /></span>;
+  }
+
+  // Group models by provider namespace for structured workstation view
+  const modelGroups = kind === "models"
+    ? Array.from(entries.reduce((map, entry) => {
+      const ns = modelName(entry.row.id).provider;
+      const bucket = map.get(ns) ?? [];
+      bucket.push(entry);
+      map.set(ns, bucket);
+      return map;
+    }, new Map<string, typeof entries>()).entries())
+    : [];
+
+  return (
+    <section className="page-wrap">
+      <header className="page-heading">
+        <div>
+          <h1>{config.title}</h1>
+          <p>{config.description}</p>
+        </div>
+        <div className="actions">
+          {kind === "providers" && (
+            <button
+              type="button"
+              className="button"
+              disabled={catalogRefresh.isPending}
+              onClick={() => catalogRefresh.mutate()}
+            >
+              <RefreshCw className={catalogRefresh.isPending ? "spin" : undefined} />
+              {catalogRefresh.isPending ? c.refreshingCatalog : c.refreshCatalog}
+            </button>
+          )}
+          <button
+            type="button"
+            className="button primary"
+            disabled={!list.data || (modelSection && !catalog.data) || busy}
+            onClick={() => open({ mode: "create" })}
+          >
+            <Plus />{config.add}
+          </button>
+        </div>
+      </header>
+
+      {modelSection && (
+        <nav className="resource-tabs" aria-label={c.modelViews}>
+          <NavLink to="/models" end>{c.models}</NavLink>
+          <NavLink to="/models/providers">{c.providers}</NavLink>
+        </nav>
+      )}
+
+      <div className="toolbar">
+        <label className="list-search">
+          <Search />
+          <input
+            type="search"
+            aria-label={c.searchEntries}
+            placeholder={c.searchEntries}
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+          />
+        </label>
+        {kind === "providers" && (
+          <span role="status" className="toolbar-status">{catalogRefresh.isSuccess && c.catalogRefreshed}</span>
+        )}
+        {kind === "providers" && catalogRefresh.isError && (
+          <span role="alert" className="form-error" style={{ marginTop: 0 }}>
+            {catalogRefresh.error instanceof ConsoleApiError && catalogRefresh.error.code === "catalog_refresh_in_progress"
+              ? c.catalogRefreshInProgress
+              : c.catalogRefreshFailed}
+          </span>
+        )}
+      </div>
+
+      {error && !selection && <p role="alert" className="form-error" style={{ marginBottom: 14 }}>{error}</p>}
+
+      {failed?.error ? (
+        <QueryError error={failed.error} retry={() => void failed.refetch()} c={c} />
+      ) : list.isPending || (modelSection && catalog.isPending) ? (
+        <p className="loading" role="status">{c.loading}</p>
+      ) : kind === "models" && entries.length > 0 ? (
+        <div className="group-stack">
+          {modelGroups.map(([ns, groupEntries]) => {
+            const isCustom = ns === "openlynx";
+            const providerInfo = providers.find(p => p.id === ns);
+            const groupTitle = isCustom ? c.noModelsInGroup : (providerInfo?.name ?? ns);
+            const hasCred = configuredProviders.data?.some(p => p.id === ns);
+            return (
+              <div key={ns} className="group-card">
+                <div className="group-head">
+                  <ProviderTile provider={ns} kind={isCustom ? "custom" : "model"} />
+                  <div>
+                    <h2>{groupTitle}</h2>
+                    <small>{(groupEntries.length === 1 ? c.modelCountOne : c.modelsCount).replace("{n}", String(groupEntries.length))}</small>
+                  </div>
+                  <div className="group-right">
+                    {!isCustom && configuredProviders.data && (
+                      <span className={"chip " + (hasCred ? "ok" : "warn")}>
+                        <i />{hasCred ? c.connectedBadge : c.needsKeyBadge}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>{c.publicName}</th>
+                        <th className="secondary-col">{c.configId}</th>
+                        <th className="optional-col">{c.upstreamEndpoint}</th>
+                        <th><span className="visually-hidden">{c.details}</span></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {groupEntries.map(({ row: itemRow, view }) => (
+                        <tr key={itemRow.id} onClick={() => open({ mode: "detail", row: itemRow })}>
+                          <td>
+                            <div className="cell-inline">
+                              <button
+                                type="button"
+                                className="target"
+                                aria-label={view.title}
+                                onClick={e => { e.stopPropagation(); open({ mode: "detail", row: itemRow }); }}
+                              >
+                                <span><strong className="mono">{view.title}</strong></span>
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-button sm row-copy"
+                                aria-label={c.copyName}
+                                title={c.copyName}
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  navigator.clipboard?.writeText(view.title).then(() => notify(c.copiedModel)).catch(() => {});
+                                }}
+                              >
+                                <CopyIcon />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="secondary-col">
+                            <span className="mono" style={{ color: "var(--text-3)", fontSize: "12.5px" }}>{itemRow.id}</span>
+                          </td>
+                          <td className="optional-col">
+                            <span className="mono" style={{ color: "var(--text-2)", fontSize: "12.5px" }}>
+                              {typeof view.columns[1] === "string" ? view.columns[1] : "—"}
+                            </span>
+                          </td>
+                          <td><ChevronRight aria-hidden="true" /></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="panel">
+          {entries.length ? (
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    {config.headers.map((header, index) => (
+                      <th key={header} className={index === (kind === "keys" ? 1 : 2) ? "optional-col" : undefined}>
+                        {header}
+                      </th>
+                    ))}
+                    <th><span className="visually-hidden">{c.details}</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map(({ row: itemRow, view }) => (
+                    <tr key={itemRow.id} onClick={() => open({ mode: "detail", row: itemRow })}>
+                      <td>
+                        <button
+                          type="button"
+                          className="target"
+                          aria-label={view.title}
+                          onClick={e => { e.stopPropagation(); open({ mode: "detail", row: itemRow }); }}
+                        >
+                          {renderIcon(itemRow)}
+                          <span>
+                            <strong className={kind === "providers" ? undefined : "mono"}>{view.title}</strong>
+                            {view.subtitle && <small>{view.subtitle}</small>}
+                          </span>
+                        </button>
+                      </td>
+                      <td className={kind === "keys" ? "optional-col" : undefined}>
+                        {kind === "providers" ? (
+                          <span className="chip ok"><i />{view.columns[0]}</span>
+                        ) : kind === "mcps" ? (
+                          <span className="chip mono">{c.toolsCount.replace("{n}", view.columns[0])}</span>
+                        ) : (
+                          <span className="chip">{view.columns[0]}</span>
+                        )}
+                      </td>
+                      {kind === "keys" ? (
+                        <td>
+                          <div className="client-key-cell">
+                            <span className="key-mask" aria-label={c.hidden}>••••••••</span>
+                            <button
+                              type="button"
+                              className="button sm"
+                              onClick={e => { e.stopPropagation(); void copyKey(itemRow); }}
+                            >
+                              {copied === itemRow.id ? <Check /> : <CopyIcon />}
+                              <span aria-live="polite">{copied === itemRow.id ? c.copied : c.copyKey}</span>
+                            </button>
+                          </div>
+                        </td>
+                      ) : (
+                        <td className="optional-col">
+                          {Array.isArray(view.columns[1]) ? (
+                            <ModelPreview models={view.columns[1]} c={c} />
+                          ) : (
+                            <span className="mono" style={{ color: "var(--text-2)", fontSize: "12.5px" }}>{view.columns[1]}</span>
+                          )}
+                        </td>
+                      )}
+                      <td><ChevronRight aria-hidden="true" /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="feedback">
+              <config.icon />
+              <strong>{term ? c.noResults : c.noResources}</strong>
+            </div>
+          )}
+        </div>
+      )}
+
+      {selection && (
+        <Drawer
+          wide={selection.mode === "create" && kind === "models"}
+          title={
+            selection.mode === "delete" ? c.confirmDelete :
+            selection.mode === "rotate" ? c.rotateTitle :
+            selection.mode === "copy" ? c.copyKey :
+            selection.mode === "create" ? config.add :
+            detail?.title ?? config.title
+          }
+          closeLabel={c.close}
+          busy={busy}
+          onClose={() => open(null)}
+        >
+          {selection.mode === "copy" && (
+            <>
+              <strong className="mono">{selection.row.id}</strong>
+              <p style={{ color: "var(--text-2)" }}>{c.manualKey}</p>
+              <output aria-label={c.clientKey} className="key-secret" tabIndex={0}>{selection.secret}</output>
+              <div className="form-actions">
+                <button type="button" className="button primary" onClick={() => open(null)}>{c.done}</button>
+              </div>
+            </>
+          )}
+
+          {(selection.mode === "create" || selection.mode === "edit") && (
+            <ResourceForm
+              kind={kind}
+              row={row}
+              rows={rows}
+              catalog={providers}
+              configuredProviders={configuredProviders.data ?? []}
+              busy={busy}
+              c={c}
+              cancel={() => open(null)}
+              onBatchAddModels={kind === "models" && !row ? ids => void batchAddModels(ids) : undefined}
+              onConnectProvider={kind === "models" && !row ? connectProviderInline : undefined}
+              onSave={body => void write(() => saveResource(kind, row?.id, body), c.saved)}
+            />
+          )}
+
+          {selection.mode === "detail" && detail && (
+            <>
+              <dl>
+                {detail.details.map(([name, value]) => (
+                  <div key={name}>
+                    <dt>{name}</dt>
+                    <dd>
+                      {Array.isArray(value) ? (
+                        <ul
+                          className={kind === "providers" ? "model-names" : "tool-names"}
+                          aria-label={name}
+                          tabIndex={kind === "providers" ? 0 : undefined}
+                        >
+                          {value.map(item => <li key={item}>{item}</li>)}
+                        </ul>
+                      ) : value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+
+              {kind === "mcps" && (
+                <div className="code-box" style={{ margin: 0 }}>
+                  <div className="code-tabs">
+                    <span style={{ fontSize: "12px", color: "var(--text-2)", padding: "4px 6px" }}>{c.clientSnippets}</span>
+                    <button
+                      type="button"
+                      className="icon-button sm copy-snip"
+                      aria-label={c.copySnippet}
+                      onClick={() => {
+                        const snippet = JSON.stringify({
+                          mcpServers: {
+                            [selection.row.id]: {
+                              url: `${origin}/mcp/${encodeURIComponent(selection.row.id)}`,
+                              headers: { Authorization: "Bearer $OPENLYNX_KEY" },
+                            },
+                          },
+                        }, null, 2);
+                        navigator.clipboard?.writeText(snippet).then(() => notify(c.snippetCopied)).catch(() => {});
+                      }}
+                    >
+                      <CopyIcon />
+                    </button>
+                  </div>
+                  <pre>{JSON.stringify({
+                    mcpServers: {
+                      [selection.row.id]: {
+                        url: `${origin}/mcp/${encodeURIComponent(selection.row.id)}`,
+                        headers: { Authorization: "Bearer $OPENLYNX_KEY" },
+                      },
+                    },
+                  }, null, 2)}</pre>
+                </div>
+              )}
+
+              <div className="form-actions">
+                <button type="button" className="button" onClick={() => open({ mode: "edit", row: selection.row })}>{c.edit}</button>
+                {kind === "keys" && (
+                  <button type="button" className="button" onClick={() => open({ mode: "rotate", row: selection.row })}>{c.rotate}</button>
+                )}
+                <button type="button" className="button danger" onClick={() => open({ mode: "delete", row: selection.row })}>{c.remove}</button>
+              </div>
+            </>
+          )}
+
+          {(selection.mode === "delete" || selection.mode === "rotate") && (
+            <>
+              <strong className="mono">{selection.row.id}</strong>
+              <p style={{ color: "var(--text-2)" }}>{selection.mode === "delete" ? c.deleteNote : c.rotateHint}</p>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="button danger"
+                  disabled={busy}
+                  onClick={() => void write(() =>
+                    selection.mode === "delete"
+                      ? deleteResource(kind, selection.row.id)
+                      : saveResource("keys", selection.row.id, { id: selection.row.id, rotate: true }),
+                  )}
+                >
+                  {selection.mode === "delete" ? c.remove : c.rotate}
+                </button>
+                <button type="button" className="button" disabled={busy} onClick={() => open({ mode: "detail", row: selection.row })}>
+                  {c.cancel}
+                </button>
+              </div>
+            </>
+          )}
+
+          {error && <p role="alert" className="form-error">{error}</p>}
+        </Drawer>
+      )}
+    </section>
+  );
 }

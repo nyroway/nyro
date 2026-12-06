@@ -35,6 +35,7 @@ go/webui/.vite/
 go/internal/webui/dist/
 go/docs/superpowers/
 docs/superpowers/
+docs/design/mockups/
 # Go build/test artifacts (consolidated from go/.gitignore)
 *.exe
 *.test

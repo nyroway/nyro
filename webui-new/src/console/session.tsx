@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import logo from "../assets/logos/NYRO-logo.png";
 import { ConsoleApiError, getSession, loginRequiredEvent, signIn, type Session } from "./api";
+import { OpenLynxWordmark } from "./brand-logo";
 import type { Copy } from "./copy";
 
 const sessionKey = ["console-session"] as const;
@@ -15,11 +15,15 @@ function replaceSession(client: QueryClient, session: Session) {
 }
 
 function WorkspaceCache({ children }: { children: ReactNode }) {
-  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: {
-    // A browser offline event can leave the local gateway reachable.
-    networkMode: "always",
-    retry: (count, error) => count < 1 && !(error instanceof ConsoleApiError && error.status === 401),
-  } } }));
+  const [client] = useState(() => new QueryClient({
+    defaultOptions: {
+      queries: {
+        // A browser offline event can leave the local gateway reachable.
+        networkMode: "always",
+        retry: (count, error) => count < 1 && !(error instanceof ConsoleApiError && error.status === 401),
+      },
+    },
+  }));
   useEffect(() => () => client.clear(), [client]);
   return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
 }
@@ -44,16 +48,27 @@ function Login({ c, onSuccess }: { c: Copy; onSuccess: (session: Session) => voi
       setBusy(false);
     }
   }
-  return <form onSubmit={submit} className="login-form" aria-labelledby="login-heading">
-    <h1 id="login-heading">{c.signInTitle}</h1>
-    <fieldset className="resource-fields" disabled={busy}>
-      <label>{c.consolePassword}<input name="password" type="password" autoComplete="current-password" required
-        aria-invalid={error === "incorrectPassword"} aria-describedby={error ? "login-error" : undefined}
-        onChange={() => setError(null)} /></label>
-      {error && <p id="login-error" className="form-error" role="alert">{c[error]}</p>}
-      <button type="submit" className="button primary">{c.signIn}</button>
-    </fieldset>
-  </form>;
+  return (
+    <form onSubmit={submit} className="login-form" aria-labelledby="login-heading">
+      <h1 id="login-heading">{c.signInTitle}</h1>
+      <fieldset className="resource-fields" disabled={busy}>
+        <label>
+          {c.consolePassword}
+          <input
+            name="password"
+            type="password"
+            autoComplete="current-password"
+            required
+            aria-invalid={error === "incorrectPassword"}
+            aria-describedby={error ? "login-error" : undefined}
+            onChange={() => setError(null)}
+          />
+        </label>
+        {error && <p id="login-error" className="form-error" role="alert">{c[error]}</p>}
+        <button type="submit" className="button primary">{c.signIn}</button>
+      </fieldset>
+    </form>
+  );
 }
 
 export function SessionGate({ c, language, children }: {
@@ -61,8 +76,12 @@ export function SessionGate({ c, language, children }: {
 }) {
   const client = useQueryClient();
   const query = useQuery({
-    queryKey: sessionKey, queryFn: ({ signal }) => getSession(signal), retry: false, networkMode: "always",
-    refetchInterval: 60_000, refetchOnWindowFocus: "always",
+    queryKey: sessionKey,
+    queryFn: ({ signal }) => getSession(signal),
+    retry: false,
+    networkMode: "always",
+    refetchInterval: 60_000,
+    refetchOnWindowFocus: "always",
   });
   const lock = useCallback(() => {
     replaceSession(client, signedOut);
@@ -93,14 +112,30 @@ export function SessionGate({ c, language, children }: {
   useEffect(() => { if (!allowed) document.title = c.signIn + " · OpenLynx"; }, [allowed, c.signIn]);
   if (allowed) return <WorkspaceCache key={session.password_set ? "protected" : "open"}>{children(session, lock)}</WorkspaceCache>;
 
-  return <div className="session-page">
-    <header><div className="brand"><img src={logo} alt="" /><strong>OpenLynx</strong></div>{language}</header>
-    <main>{query.isError ? <div className="session-feedback" role="alert"><p>{c.sessionUnavailable}</p>
-        <button className="button" onClick={() => void query.refetch()}>{c.retry}</button></div> :
-      query.isPending ? <p role="status">{c.loading}</p> :
-        <Login c={c} onSuccess={next => {
-          replaceSession(client, next);
-          sessionChannel?.postMessage("signed-in");
-        }} />}</main>
-  </div>;
+  return (
+    <div className="session-page">
+      <header>
+        <div className="brand-link" aria-label="OpenLynx"><OpenLynxWordmark /></div>
+        {language}
+      </header>
+      <main>
+        {query.isError ? (
+          <div className="session-feedback" role="alert">
+            <p>{c.sessionUnavailable}</p>
+            <button className="button" onClick={() => void query.refetch()}>{c.retry}</button>
+          </div>
+        ) : query.isPending ? (
+          <p className="loading" role="status">{c.loading}</p>
+        ) : (
+          <Login
+            c={c}
+            onSuccess={next => {
+              replaceSession(client, next);
+              sessionChannel?.postMessage("signed-in");
+            }}
+          />
+        )}
+      </main>
+    </div>
+  );
 }

@@ -124,10 +124,16 @@ export function saveSettings(days: number) {
 }
 
 export async function getResources(signal: AbortSignal) {
-  const [models, servers, keys] = await Promise.all(
-    ["models", "mcps", "keys"].map(path => read<Resource[]>(path, signal)),
+  const [models, providers, servers, keys] = await Promise.all(
+    ["models", "providers", "mcps", "keys"].map(path => read<Resource[]>(path, signal)),
   );
-  return { models: models.length, servers: servers.map(row => row.id), keys: keys.length };
+  return {
+    models: models.length,
+    firstModel: models[0]?.id ?? null,
+    providers: providers.length,
+    servers: servers.map(row => row.id),
+    keys: keys.length,
+  };
 }
 
 export function getLogs(kind: Filter, limit: number, before: number | undefined, signal: AbortSignal) {

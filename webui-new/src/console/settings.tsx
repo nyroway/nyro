@@ -1,10 +1,17 @@
 import { useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ConsoleApiError, getSettings, savePassword, saveSettings } from "./api";
+import { OpenLynxMark } from "./brand-logo";
 import type { Copy } from "./copy";
 import { QueryError } from "./request-logs";
+import type { ThemeMode } from "./theme";
+import { useToast } from "./toast-context";
 
-interface PasswordProps { c: Copy; passwordSet: boolean; onPasswordSaved: () => void }
+interface PasswordProps {
+  c: Copy;
+  passwordSet: boolean;
+  onPasswordSaved: () => void;
+}
 
 function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
   const [busy, setBusy] = useState(false);
@@ -36,30 +43,80 @@ function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
       setBusy(false);
     }
   }
-  return <form className="settings-form password-form" aria-labelledby="password-heading" onSubmit={submit}>
-    <h2 id="password-heading">{c.consolePassword}</h2>
-    <p className="password-hint">{passwordSet ? c.changePasswordHint : c.setPasswordHint}</p>
-    <fieldset className="resource-fields" disabled={busy} onChange={() => setError(null)}>
-      {passwordSet && <label>{c.currentPassword}<input name="current_password" type="password" autoComplete="current-password" required
-        aria-invalid={error === "incorrectCurrent"} aria-describedby={error === "incorrectCurrent" ? "password-error" : undefined} /></label>}
-      <label>{c.newPassword}<input name="new_password" type="password" autoComplete="new-password" required
-        aria-invalid={error === "passwordTooLong"} aria-describedby={error === "passwordTooLong" ? "password-error" : undefined} /></label>
-      <label>{c.confirmPassword}<input name="confirm_password" type="password" autoComplete="new-password" required
-        aria-invalid={error === "passwordMismatch"} aria-describedby={error === "passwordMismatch" ? "password-error" : undefined} /></label>
-      {error && <p id="password-error" className="form-error" role="alert">{c[error]}</p>}
-      <div className="form-actions"><button type="submit" className="button primary">{passwordSet ? c.changePassword : c.setPassword}</button></div>
-    </fieldset>
-  </form>;
+
+  return (
+    <section className="settings-section">
+      <div>
+        <h2 id="password-heading">{c.consolePassword}</h2>
+        <p className="settings-desc">{passwordSet ? c.changePasswordHint : c.setPasswordHint}</p>
+      </div>
+      <form className="settings-body" aria-labelledby="password-heading" onSubmit={submit}>
+        <fieldset className="resource-fields" disabled={busy} onChange={() => setError(null)}>
+          {passwordSet && (
+            <label>
+              {c.currentPassword}
+              <input
+                name="current_password"
+                type="password"
+                autoComplete="current-password"
+                required
+                aria-invalid={error === "incorrectCurrent"}
+                aria-describedby={error === "incorrectCurrent" ? "password-error" : undefined}
+              />
+            </label>
+          )}
+          <label>
+            {c.newPassword}
+            <input
+              name="new_password"
+              type="password"
+              autoComplete="new-password"
+              required
+              aria-invalid={error === "passwordTooLong"}
+              aria-describedby={error === "passwordTooLong" ? "password-error" : undefined}
+            />
+          </label>
+          <label>
+            {c.confirmPassword}
+            <input
+              name="confirm_password"
+              type="password"
+              autoComplete="new-password"
+              required
+              aria-invalid={error === "passwordMismatch"}
+              aria-describedby={error === "passwordMismatch" ? "password-error" : undefined}
+            />
+          </label>
+          {error && <p id="password-error" className="form-error" role="alert">{c[error]}</p>}
+          <div className="form-actions">
+            <button type="submit" className="button primary">{passwordSet ? c.changePassword : c.setPassword}</button>
+          </div>
+        </fieldset>
+      </form>
+    </section>
+  );
 }
 
-export function Settings({ c, passwordSet, onPasswordSaved }: PasswordProps) {
+export function Settings({
+  c,
+  passwordSet,
+  onPasswordSaved,
+  themeMode,
+  setThemeMode,
+}: PasswordProps & {
+  themeMode: ThemeMode;
+  setThemeMode: (mode: ThemeMode) => void;
+}) {
   const client = useQueryClient();
+  const notify = useToast();
   const query = useQuery({ queryKey: ["console", "settings"], queryFn: ({ signal }) => getSettings(signal) });
   const [draft, setDraft] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
   const days = draft ?? String(query.data?.log_retention_days ?? "");
+  const numericDays = Math.min(90, Math.max(1, Number(days) || 1));
+  const origin = import.meta.env.DEV ? import.meta.env.DEV_GATEWAY_ORIGIN : window.location.origin;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -74,29 +131,118 @@ export function Settings({ c, passwordSet, onPasswordSaved }: PasswordProps) {
       void client.invalidateQueries({ queryKey: ["console", "logs"] });
       setDraft(null);
       setSaved(true);
+      notify(c.saved);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setBusy(false);
     }
   }
-  return <section className="list-page">
-    <header className="page-heading"><h1>{c.settings}</h1></header>
-    {query.isError ? <QueryError error={query.error} retry={() => void query.refetch()} c={c} /> :
-      !query.data ? <p className="loading" role="status">{c.loading}</p> :
-      <form className="settings-form" onSubmit={submit}><h2>{c.retentionTitle}</h2>
-        <fieldset className="resource-fields" disabled={busy}>
-          <div className="retention-row"><div><label htmlFor="retention-days">{c.retentionDays}</label>
-            <small id="retention-hint">{c.retentionHint}</small></div>
-            <input id="retention-days" type="number" required min={1} max={4294967295} step={1}
-              aria-describedby="retention-hint" value={days}
-              onChange={e => { setDraft(e.target.value); setSaved(false); setError(""); }} /></div>
-          <div className="form-actions"><button className="button primary" type="submit"
-            disabled={Number(days) === query.data.log_retention_days}>{c.saveChanges}</button>
-            <span role="status">{saved && c.saved}</span></div>
-        </fieldset>
-        {error && <p role="alert" className="form-error">{error}</p>}
-      </form>}
-    <PasswordForm c={c} passwordSet={passwordSet} onPasswordSaved={onPasswordSaved} />
-  </section>;
+
+  return (
+    <section className="page-wrap">
+      <header className="page-heading">
+        <div>
+          <h1>{c.settings}</h1>
+          <p>{c.settingsSummary}</p>
+        </div>
+      </header>
+
+      <div className="settings-stack">
+        <section className="settings-section">
+          <div>
+            <h2>{c.retentionTitle}</h2>
+            <p className="settings-desc">{c.retentionHint}</p>
+          </div>
+          {query.isError ? (
+            <QueryError error={query.error} retry={() => void query.refetch()} c={c} />
+          ) : !query.data ? (
+            <p className="loading" role="status">{c.loading}</p>
+          ) : (
+            <form className="settings-body" onSubmit={submit}>
+              <fieldset className="resource-fields" disabled={busy}>
+                <div className="retention-row">
+                  <label htmlFor="retention-days">{c.retentionDays}</label>
+                  <div className="retention-inputs">
+                    <input
+                      type="range"
+                      min={1}
+                      max={90}
+                      value={numericDays}
+                      aria-hidden="true"
+                      tabIndex={-1}
+                      onChange={e => { setDraft(e.target.value); setSaved(false); setError(""); }}
+                    />
+                    <input
+                      id="retention-days"
+                      type="number"
+                      required
+                      min={1}
+                      max={4294967295}
+                      step={1}
+                      aria-describedby="retention-hint"
+                      value={days}
+                      onChange={e => { setDraft(e.target.value); setSaved(false); setError(""); }}
+                    />
+                  </div>
+                  <small id="retention-hint">{c.retentionHint}</small>
+                </div>
+                <div className="form-actions">
+                  <button className="button primary" type="submit" disabled={Number(days) === query.data.log_retention_days}>
+                    {c.saveChanges}
+                  </button>
+                  <span role="status" className="toolbar-status">{saved && c.saved}</span>
+                </div>
+              </fieldset>
+              {error && <p role="alert" className="form-error">{error}</p>}
+            </form>
+          )}
+        </section>
+
+        <PasswordForm c={c} passwordSet={passwordSet} onPasswordSaved={onPasswordSaved} />
+
+        <section className="settings-section">
+          <div>
+            <h2>{c.appearance}</h2>
+            <p className="settings-desc">{c.appearanceHint}</p>
+          </div>
+          <div className="settings-body">
+            <div className="theme-grid" role="group" aria-label={c.appearance}>
+              {([
+                ["dark", c.themeDark],
+                ["light", c.themeLight],
+                ["system", c.themeSystem],
+              ] as const).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className="theme-opt"
+                  aria-pressed={themeMode === mode}
+                  onClick={() => setThemeMode(mode)}
+                >
+                  <div className={"theme-pv " + mode}><i /></div>
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div>
+            <h2>{c.about}</h2>
+            <p className="settings-desc">{c.aboutHint}</p>
+          </div>
+          <dl className="about-dl settings-body">
+            <dt>OpenLynx</dt>
+            <dd><span className="about-brand"><OpenLynxMark />Personal AI Gateway</span></dd>
+            <dt>{c.endpoint}</dt>
+            <dd>{origin.replace(/^https?:\/\//, "")}</dd>
+            <dt>{c.storage}</dt>
+            <dd>{c.sqliteLocal}</dd>
+          </dl>
+        </section>
+      </div>
+    </section>
+  );
 }
