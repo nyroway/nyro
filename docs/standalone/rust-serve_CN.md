@@ -53,7 +53,7 @@ openlynx console passwd          # 隐藏输入新密码两次，设置或覆盖
 openlynx console passwd --clear  # 移除密码，恢复本机免登录
 ```
 
-两条命令默认操作已有的 `~/.openlynx/openlynx.db`。使用其他文件时追加 `--database PATH`。本机恢复依赖数据库文件的访问权限，无需原密码。
+两条命令与网关按相同顺序选择数据库。显式指定的 `--database PATH` 优先于 `OPENLYNX_DATABASE`，两者均未指定时打开已有的 `~/.openlynx/openlynx.db`。本机恢复依赖数据库文件的访问权限，无需原密码。
 
 | `/console/api/v1/` 下的请求 | 结果 |
 |---|---|

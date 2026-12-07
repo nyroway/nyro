@@ -51,10 +51,16 @@ def wait(predicate, process=None):
     raise AssertionError("timed out waiting for state")
 
 
+def gateway_environment(directory, **overrides):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("OPENLYNX_") and k != "RUST_LOG"}
+    return {**env, "HOME": str(directory), "USERPROFILE": str(directory), **overrides}
+
+
 @contextmanager
 def process(directory, name, *args, env=None, binary=BINARY):
     with open(directory / f"{name}.log", "wb") as log:
-        child = subprocess.Popen([str(binary), *args], stdout=log, stderr=log, env=env)
+        child = subprocess.Popen([str(binary), *args], stdout=log, stderr=log,
+                                 env=gateway_environment(directory, **(env or {})))
         try:
             yield child
             assert child.poll() is None, f"{name} exited early; inspect {log.name}"

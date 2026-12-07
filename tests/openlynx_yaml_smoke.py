@@ -1,7 +1,6 @@
 """Exercise YAML and quick model startup through the real CLI with one local upstream."""
 from http.server import BaseHTTPRequestHandler
 import json
-import os
 from pathlib import Path
 import tempfile
 
@@ -35,8 +34,7 @@ def main():
         profile.mkdir()
         key_file = profile / ".openlynx" / "client.key"
         endpoint = f"http://127.0.0.1:{upstream.server_port}/v1/chat/completions"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("OPENLYNX_")}
-        env.update(HOME=str(profile), USERPROFILE=str(profile), OPENLYNX_API_KEY="upstream-test-secret",
+        env = dict(HOME=str(profile), USERPROFILE=str(profile), OPENLYNX_API_KEY="upstream-test-secret",
                    OPENLYNX_SMOKE_UPSTREAM_KEY="upstream-test-secret", OPENLYNX_SMOKE_CLIENT_KEY="client-test-secret")
         default_key = None
         for name, args, model, configured_key in [

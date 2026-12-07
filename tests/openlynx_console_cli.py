@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 
-from openlynx_smoke import BINARY
+from openlynx_smoke import BINARY, gateway_environment
 
 if os.name == "posix":
     import pty
@@ -131,7 +131,7 @@ def main():
     binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else BINARY).resolve())
     with tempfile.TemporaryDirectory(prefix="openlynx-console-cli-") as directory:
         root = Path(directory)
-        environment = {**os.environ, "HOME": str(root)}
+        environment = gateway_environment(root)
 
         help_result = run(binary, "console", environment=environment)
         assert help_result.returncode == 0
@@ -160,13 +160,22 @@ def main():
         assert cleared.returncode == 0, cleared.stderr.decode(errors="replace")
 
         custom_database = root / "custom.db"
-        gateway = start_gateway(binary, ["--database", str(custom_database)], environment)
-        stop_gateway(gateway)
+        custom_environment = {**environment, "OPENLYNX_DATABASE": str(custom_database)}
+        gateway = start_gateway(binary, [], custom_environment)
+        try:
+            busy = run(binary, "console", "passwd", "--clear", environment=custom_environment)
+            assert busy.returncode != 0 and b"stop" in busy.stderr.lower(), busy.stderr
+            explicit = run(binary, "console", "passwd", "--database", str(default_database),
+                           "--clear", environment=custom_environment)
+            assert explicit.returncode == 0, explicit.stderr
+        finally:
+            stop_gateway(gateway)
+        assert custom_database.is_file()
         tty_password(
             binary,
-            ["console", "passwd", "--database", str(custom_database)],
+            ["console", "passwd"],
             "custom-database-password!",
-            environment,
+            custom_environment,
         )
         cleared = run(
             binary,

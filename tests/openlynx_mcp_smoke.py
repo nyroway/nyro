@@ -1,6 +1,5 @@
 """Exercise MCP discovery, authorization, progress and LLM access on a personal gateway."""
 import json
-import os
 from pathlib import Path
 import tempfile
 
@@ -42,8 +41,7 @@ def main():
         config = root / "personal.yaml"
         upstream_base = f"http://127.0.0.1:{upstream.server_port}"
         args = ["--config", str(config), "--listen", f"127.0.0.1:{listen}"]
-        environment = {**os.environ, "HOME": directory, "USERPROFILE": directory,
-                       "TEST_MCP_TOKEN": UPSTREAM, "RUST_LOG": "debug,rmcp=trace"}
+        environment = {"TEST_MCP_TOKEN": UPSTREAM, "RUST_LOG": "debug,rmcp=trace"}
 
         mcps_yaml = f"""mcps:
   - id: one
