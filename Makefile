@@ -30,7 +30,7 @@ webui-build:
 
 .PHONY: openlynx openlynx-console
 openlynx: openlynx-console
-	cargo build --locked -p nyro --bin openlynx
+	cargo build --locked -p openlynx --bin openlynx
 
 openlynx-console:
 	pnpm -C console install --frozen-lockfile

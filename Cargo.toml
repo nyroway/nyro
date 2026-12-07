@@ -1,5 +1,5 @@
 [package]
-name = "nyro"
+name = "openlynx"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,14 +11,14 @@ name = "openlynx"
 path = "src/main.rs"
 
 [dependencies]
-nyro-control = { path = "crates/nyro-control" }
-nyro-kernel = { path = "crates/nyro-kernel" }
-nyro-config = { path = "crates/nyro-config" }
-nyro-provider = { path = "crates/nyro-provider" }
-nyro-llm = { path = "crates/nyro-llm" }
-nyro-mcp = { path = "crates/nyro-mcp" }
-nyro-authn = { path = "crates/nyro-authn" }
-nyro-limit = { path = "crates/nyro-limit" }
+openlynx-control = { path = "crates/openlynx-control" }
+openlynx-kernel = { path = "crates/openlynx-kernel" }
+openlynx-config = { path = "crates/openlynx-config" }
+openlynx-provider = { path = "crates/openlynx-provider" }
+openlynx-llm = { path = "crates/openlynx-llm" }
+openlynx-mcp = { path = "crates/openlynx-mcp" }
+openlynx-authn = { path = "crates/openlynx-authn" }
+openlynx-limit = { path = "crates/openlynx-limit" }
 tokio.workspace = true
 tokio-util = { version = "0.7", features = ["rt"] }
 axum.workspace = true
@@ -49,17 +49,17 @@ async-trait.workspace = true
 [workspace]
 resolver = "2"
 members = [
-    "crates/nyro-authn",
-    "crates/nyro-authz",
-    "crates/nyro-balance",
-    "crates/nyro-config",
-    "crates/nyro-control",
-    "crates/nyro-kernel",
-    "crates/nyro-limit",
-    "crates/nyro-llm",
-    "crates/nyro-mcp",
-    "crates/nyro-protocol",
-    "crates/nyro-provider",
+    "crates/openlynx-authn",
+    "crates/openlynx-authz",
+    "crates/openlynx-balance",
+    "crates/openlynx-config",
+    "crates/openlynx-control",
+    "crates/openlynx-kernel",
+    "crates/openlynx-limit",
+    "crates/openlynx-llm",
+    "crates/openlynx-mcp",
+    "crates/openlynx-protocol",
+    "crates/openlynx-provider",
 ]
 
 [workspace.package]

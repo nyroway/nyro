@@ -1,0 +1,18 @@
+[package]
+name = "openlynx-config"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+openlynx-provider = { path = "../openlynx-provider" }
+openlynx-mcp = { path = "../openlynx-mcp" }
+openlynx-llm = { path = "../openlynx-llm" }
+openlynx-authn = { path = "../openlynx-authn" }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
+serde_path_to_error = "0.1"
+thiserror.workspace = true

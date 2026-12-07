@@ -6,8 +6,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use nyro_config::gateway::Config;
-use nyro_limit::ConcurrencyLimit;
+use openlynx_config::gateway::Config;
+use openlynx_limit::ConcurrencyLimit;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -122,7 +122,7 @@ keys:
         assert_eq!(provider.base_url, expected);
         provider.base_url.clone_from(&origin);
     }
-    let runtime = nyro_llm::Runtime::with_policies(
+    let runtime = openlynx_llm::Runtime::with_policies(
         compiled.llm,
         Arc::new(compiled.keys),
         ConcurrencyLimit::new(4).unwrap(),

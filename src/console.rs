@@ -1,6 +1,6 @@
 //! Offline maintenance for the personal SQLite console.
 use clap::{Args, Subcommand};
-use nyro_control::personal::{Store, password::ConsolePassword};
+use openlynx_control::personal::{Store, password::ConsolePassword};
 use std::{io, path::PathBuf};
 
 #[derive(Args)]
@@ -96,7 +96,7 @@ async fn run_passwd_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nyro_control::personal::Store;
+    use openlynx_control::personal::Store;
     use std::{collections::VecDeque, io};
 
     async fn create_database(path: &std::path::Path) {

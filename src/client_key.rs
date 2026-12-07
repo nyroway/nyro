@@ -1,7 +1,7 @@
 //! Persistent local credential shared by file-backed and temporary gateways.
 use anyhow::{Context, Result, ensure};
 #[cfg(windows)]
-use nyro_control::private_file as windows;
+use openlynx_control::private_file as windows;
 use rand::{
     distributions::{Alphanumeric, DistString},
     rngs::OsRng,
@@ -38,7 +38,7 @@ pub(crate) fn load_default() -> Result<String> {
     let path = directory.join("client.key");
     let key =
         load_or_create(&directory).with_context(|| format!("could not use {}", path.display()))?;
-    tracing::info!(target: "nyro::serve", path = %path.display(), "Using default client key file");
+    tracing::info!(target: "openlynx::serve", path = %path.display(), "Using default client key file");
     Ok(key)
 }
 

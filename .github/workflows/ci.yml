@@ -70,7 +70,7 @@ jobs:
 
       - name: Exercise the OpenLynx SQLite gateway and offline console CLI
         run: |
-          cargo build --locked -p nyro --bin openlynx
+          cargo build --locked -p openlynx --bin openlynx
           python3 tests/openlynx_sqlite_smoke.py
           python3 tests/openlynx_console_cli.py
 

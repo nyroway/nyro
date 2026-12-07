@@ -103,7 +103,7 @@ class MCPUpstream(BaseHTTPRequestHandler):
             assert self.headers["MCP-Protocol-Version"] == REVISION
             method = value["method"]
             assert self.headers["Mcp-Method"] == method
-            assert value["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "nyro"
+            assert value["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"] == "openlynx"
             if method == "server/discover":
                 result = {"resultType": "complete", "supportedVersions": [REVISION], "capabilities": {"tools": {}}, "ttlMs": 0, "cacheScope": "private"}
             elif method == "tools/list":
