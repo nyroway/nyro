@@ -18,7 +18,7 @@ enum Command {
 #[derive(Args)]
 struct PasswdOptions {
     /// Personal SQLite path (defaults to ~/.openlynx/openlynx.db).
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, env = "OPENLYNX_DATABASE", value_name = "PATH")]
     database: Option<PathBuf>,
     /// Remove the console password and restore passwordless local access.
     #[arg(long)]

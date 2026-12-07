@@ -53,7 +53,7 @@ openlynx console passwd          # Set a new password using two hidden prompts
 openlynx console passwd --clear  # Restore passwordless local console access
 ```
 
-Both commands use the existing `~/.openlynx/openlynx.db`. Add `--database PATH` to operate on a different file. Local recovery requires access to the file and works without the current password.
+Both commands select the same database as the gateway. An explicit `--database PATH` takes precedence over `OPENLYNX_DATABASE`. With neither set, they open the existing `~/.openlynx/openlynx.db`. Local recovery requires access to that file and works without the current password.
 
 | Request under `/console/api/v1/` | Result |
 |---|---|
