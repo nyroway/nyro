@@ -1,30 +1,27 @@
-# nyro-kernel
+# openlynx-kernel
 
 [中文](README_CN.md)
 
-Workload-neutral lifecycle and generation management for statically composed Rust applications.
-The experimental, source-built root `openlynx proxy` uses this crate for its typed runtime generation
-and request leases. Existing `nyro-core`, released `nyro-server`, and Tauri request paths do not use
-it. The Rust API remains experimental.
+OpenLynx uses this crate to publish a typed gateway runtime and keep each HTTP request
+on its original configuration until its response finishes. The kernel is generic over the
+application runtime and depends on Tokio, tokio-util and async-trait.
 
 ## Boundary
 
-The kernel owns dependency validation, resource startup/rollback, atomic runtime publication,
-generation leases, retirement, and shutdown. It depends only on Tokio, tokio-util, and async-trait.
-
-Bootstrap builds a typed `Candidate<T>` and serializes configuration comparison/build/activation.
-Version and fingerprint are opaque metadata: identical fingerprints do **not** skip activation here.
-LLM authorization, routing, retries, streaming rules, configuration, HTTP, database access, and
-provider catalogs stay outside the kernel. Pure codecs do not need dummy lifecycle implementations.
-There is no global registry, service locator, dynamic loading, or business request context.
+The kernel validates component dependencies, starts and rolls back resources, publishes
+generations atomically, issues leases and retires resources on reload or shutdown.
+The application constructs each `Candidate<T>`, including its opaque version and fingerprint.
+Every accepted activation goes through startup even when two fingerprints match.
+OpenLynx owns HTTP listeners, SQLite, authentication and protocol behavior in the
+surrounding application. [Gateway lifecycle](../../docs/design/lifecycle.md)
 
 ## Ownership and guarantees
 
 - Construct candidates without starting tasks, registering global state, or mutating the live runtime.
   All allocations must be RAII-owned even if the candidate is dropped or rejected before startup.
 - `activate()` transfers ownership immediately. Dropping its returned waiter does not cancel the
-  transaction. Use the supplied `Context.cancellation` to cancel; it no longer affects a published
-  generation. Activation deadlines include queueing and startup, but rollback gets a fresh cleanup budget.
+  transaction. Use the supplied `Context.cancellation` to cancel startup. Its scope ends at publication.
+  Activation deadlines include queueing and startup. Rollback gets a fresh cleanup budget.
 - Validate nonempty, unique IDs, existing dependencies, and acyclicity before starting anything.
   Start in topological order, choosing the smallest ready ID first. Repeated dependencies are harmless.
 - Publish `T` and its metadata together only after every start succeeds. Failed/cancelled candidates
@@ -38,28 +35,28 @@ There is no global registry, service locator, dynamic loading, or business reque
   existing leases for up to 30 seconds by default, then cancels remaining generation uses. Cleanup
   gets a separate 5-second budget; both durations are configurable. Lease-free generations begin
   cleanup immediately, including while an activation is blocked. Already running cleanup keeps its
-  earlier deadline. Zero cleanup budget still calls every `begin_stop`, but reports incomplete cleanup.
+  earlier deadline. A zero cleanup budget calls every `begin_stop` and reports incomplete cleanup.
 - Cleanup calls `begin_stop()` then `wait_stopped()` for each resource in reverse order. One failure
-  never skips another owner. Startup errors include rollback errors. Status retains cleanup failures;
-  shutdown reports them, including earlier retirement/rollback failures. Repeated shutdown waiters
+  never skips another owner. Startup errors include rollback errors. Status retains cleanup failures
+  and shutdown reports them, including earlier retirement and rollback failures. Repeated shutdown waiters
   receive the same completed result, even if another waiter was dropped.
 - A rejected candidate is never started: its owners receive synchronous `begin_stop` and are dropped,
-  without an asynchronous join. `Host::drop` initiates owned shutdown; resource Drop is a synchronous
-  cancellation fallback, **not** proof of completed cleanup. Await shutdown before stopping Tokio.
+  without an asynchronous join. `Host::drop` initiates shutdown. Resource Drop signals cancellation
+  synchronously. Await shutdown before stopping Tokio to confirm cleanup has finished.
 
 Lifecycle methods, future polling, and destructors must not block or panic. Startup and stop-wait
-futures must be safe to drop; background tasks/handles remain owned by their lifecycle object.
+futures must be safe to drop. Background tasks and handles remain owned by their lifecycle object.
 Each component has an independent start cancellation signal, set immediately before its `begin_stop`.
 Dependency workers remain available until their dependents finish waiting (or cleanup times out).
 Generation-use cancellation is separate. The stop context also has a separate phase-local signal,
 allowing cleanup after startup cancellation. Keep deadlines local to their phase.
-This is cooperative in-process lifecycle management, not isolation for untrusted plugins. Timeouts
-cannot preempt blocking code, revoke a borrowed `&T`, or guarantee that an external operation stopped.
+Lifecycle management is cooperative and runs in-process. Timeouts cannot preempt blocking code, revoke a borrowed
+`&T`, or guarantee that an external operation stopped.
 
-`T` is structurally replaced as one generation; the kernel cannot enforce deep immutability of handles
-inside it. Process-wide listeners, database pools, and truly shared quota/health state belong to
-bootstrap. Generation components must release only their own bindings, not close a pool another
-generation uses. `Status.accepting` reports kernel admission, not complete business health.
+The kernel publishes the complete value of `T` as one generation. The application is responsible for
+the mutability of the handles inside that value. The application owns process-wide listeners, storage and shared admission state. A generation
+component releases its own bindings when it retires. `Status.accepting` reports whether the host
+can issue new leases. Upstream service availability is a separate application concern.
 
 ## Example
 
@@ -69,7 +66,7 @@ application's typed runtime and explicitly supply its generation-owned component
 ```rust
 use std::time::Duration;
 use async_trait::async_trait;
-use nyro_kernel::{Candidate, CancellationToken, Component, Context, Host, HostOptions, Lifecycle};
+use openlynx_kernel::{Candidate, CancellationToken, Component, Context, Host, HostOptions, Lifecycle};
 use tokio::{task::JoinHandle, time::Instant};
 
 struct Worker {
@@ -133,7 +130,7 @@ Ok(())
 ## Verification
 
 ```sh
-cargo test -p nyro-kernel
-cargo clippy -p nyro-kernel --all-targets -- -D warnings
-cargo tree -p nyro-kernel --edges normal
+cargo test -p openlynx-kernel
+cargo clippy -p openlynx-kernel --all-targets -- -D warnings
+cargo tree -p openlynx-kernel --edges normal
 ```

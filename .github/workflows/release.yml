@@ -1,0 +1,151 @@
+name: Release OpenLynx
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  console:
+    if: github.event_name == 'workflow_dispatch' || github.event.created
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - name: Check the console version against the release tag
+        if: github.event_name == 'push'
+        run: test "v$(node -p 'require("./console/package.json").version')" = "$GITHUB_REF_NAME"
+      - run: make console
+      - uses: actions/upload-artifact@v4
+        with:
+          name: console-dist
+          path: console/dist/
+          if-no-files-found: error
+
+  build:
+    needs: console
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, asset: openlynx-linux-x86_64 }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl, asset: openlynx-linux-x86_64-musl }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, asset: openlynx-linux-aarch64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, asset: openlynx-linux-aarch64-musl }
+          - { os: macos-15-intel, target: x86_64-apple-darwin, asset: openlynx-macos-x86_64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: openlynx-macos-aarch64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: openlynx-windows-x86_64.exe }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc, asset: openlynx-windows-arm64.exe }
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+      ASSET: ${{ matrix.asset }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: console-dist
+          path: console/dist
+      - name: Set up the musl C compiler and Linux kernel headers
+        if: endsWith(matrix.target, '-musl')
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends musl-tools linux-libc-dev
+          headers="$RUNNER_TEMP/musl-kernel-headers"
+          mkdir -p "$headers"
+          ln -s /usr/include/linux /usr/include/asm-generic "/usr/include/$(gcc -dumpmachine)/asm" "$headers/"
+          triple=${RUST_TARGET//-/_}
+          {
+            echo "CC_$triple=musl-gcc"
+            echo "CFLAGS_$triple=-isystem $headers"
+            echo "CARGO_TARGET_${triple^^}_LINKER=musl-gcc"
+          } >> "$GITHUB_ENV"
+      - name: Build and run the release binary
+        run: |
+          cargo build --locked --release -p openlynx --bin openlynx --target "$RUST_TARGET"
+          suffix=
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          mkdir -p dist
+          cp "target/$RUST_TARGET/release/openlynx$suffix" "dist/$ASSET"
+          if [[ "$RUST_TARGET" == *-musl ]]; then
+            program_headers=$(readelf --program-headers "dist/$ASSET")
+            [[ "$program_headers" != *INTERP* ]]
+          fi
+          version=$("dist/$ASSET" --version)
+          echo "$version"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$version" = "openlynx ${GITHUB_REF_NAME#v}"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  verify:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: openlynx-*
+          merge-multiple: true
+          path: dist/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise the packaged GNU and musl Linux binaries and embedded console
+        run: |
+          python3 -m pip install -r requirements-dev.txt
+          python3 -m playwright install --with-deps --only-shell chromium
+          for binary in dist/openlynx-linux-x86_64 dist/openlynx-linux-x86_64-musl; do
+            chmod +x "$binary"
+            make smoke OPENLYNX_BINARY="$PWD/$binary"
+          done
+      - name: Hash every release binary
+        working-directory: dist
+        run: sha256sum openlynx-* > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.event.created && !github.event.forced
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: dist/
+      - name: Publish the new tag with its verified files
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS.txt
+          git fetch --no-tags origin "refs/tags/$GITHUB_REF_NAME"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse 'HEAD^{commit}')"
+          gh release create "$GITHUB_REF_NAME" openlynx-* SHA256SUMS.txt \
+            --verify-tag --title "OpenLynx $GITHUB_REF_NAME" --generate-notes --latest

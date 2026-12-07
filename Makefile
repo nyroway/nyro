@@ -1,101 +1,59 @@
-.PHONY: dev build server server-slim tools check test test-core test-server fmt fmt-check clean webui smoke smoke-storage release-check help
+.DEFAULT_GOAL := build
+.PHONY: console openlynx-console openlynx build fmt fmt-check check test smoke release-check clean help
 
-# Development — start Tauri desktop app with hot reload
-dev: webui-build
-	cargo tauri build --config src-tauri/tauri.dev.conf.json
+PNPM ?= pnpm
+PYTHON ?= python3
 
-# Build desktop app (release)
-build: webui-build
-	cargo tauri build
+console:
+	$(PNPM) -C console install --frozen-lockfile
+	$(PNPM) -C console build
 
-# Build server binary only (release, webui embedded)
-server: webui-build
-	cargo build -p nyro-server --release
+openlynx-console: console
 
-# Build slim server binary (release, no embedded webui, no pnpm build required)
-server-slim:
-	cargo build -p nyro-server --release --no-default-features
-
-# Build nyro-tools binary (release)
-tools:
-	cargo build -p nyro-tools --release
-
-# Run server binary locally (debug, webui embedded)
-server-dev: webui-build
-	cargo run -p nyro-server -- --proxy-port 19530 --admin-port 19531
-
-# Build webui
-webui-build:
-	cd webui && pnpm install && pnpm build
-
-.PHONY: openlynx openlynx-console
-openlynx: openlynx-console
+openlynx: console
 	cargo build --locked -p openlynx --bin openlynx
 
-openlynx-console:
-	pnpm -C console install --frozen-lockfile
-	pnpm -C console build
+build: console
+	cargo build --locked -p openlynx --bin openlynx --release
 
-# Format all Rust code
 fmt:
 	cargo fmt --all
 
-# Check Rust formatting (non-destructive, used in CI)
 fmt-check:
 	cargo fmt --all -- --check
 
-# Type check & lint everything
-check: fmt-check openlynx-console
-	cargo check --workspace
-	cd webui && pnpm build
+check: fmt-check console
+	$(PNPM) -C console lint
+	cargo check --locked --workspace --all-targets
 
-# Run all Rust tests across the workspace
-test: openlynx-console
-	cargo test --workspace --exclude nyro-desktop --no-default-features
+test: console
+	cargo test --locked --workspace
 
-# Run tests for nyro-core only
-test-core:
-	cargo test -p nyro-core
+ifeq ($(origin OPENLYNX_BINARY),undefined)
+OPENLYNX_BINARY := $(abspath $(or $(CARGO_TARGET_DIR),target)/release/openlynx)
+smoke: build
+endif
+export OPENLYNX_BINARY
 
-# Run tests for nyro-server only
-test-server:
-	cargo test -p nyro-server --no-default-features
-
-# End-to-end smoke (local mock upstream + nyro-server)
 smoke:
-	python3 scripts/smoke/server_smoke.py
+	$(PYTHON) tests/openlynx_yaml_smoke.py
+	$(PYTHON) tests/openlynx_sqlite_smoke.py
+	$(PYTHON) tests/openlynx_mcp_smoke.py
+	$(PYTHON) tests/openlynx_protocol_replay.py
+	$(PYTHON) tests/openlynx_console_cli.py
+	$(PYTHON) tests/openlynx_console_smoke.py
 
-# Storage backend smoke (default: sqlite + postgres)
-smoke-storage:
-	python3 scripts/smoke/storage_backends_smoke.py
+release-check: check test build smoke
 
-# Pre-release verification gate
-release-check: check smoke
-
-# Clean all build artifacts
 clean:
 	cargo clean
-	rm -rf webui/dist webui/node_modules/.vite
+	rm -rf console/dist console/node_modules/.vite
 
 help:
-	@echo "Nyro AI Gateway"
-	@echo ""
-	@echo "  make dev          Start Tauri desktop app (dev mode)"
-	@echo "  make build        Build desktop app (release)"
-	@echo "  make server       Build server binary (release, webui embedded)"
-	@echo "  make server-slim  Build slim server binary (release, no embedded webui)"
-	@echo "  make tools        Build nyro-tools binary (release)"
-	@echo "  make openlynx     Build OpenLynx with the embedded personal console (debug)"
-	@echo "  make server-dev   Run server binary (debug)"
-	@echo "  make webui-build  Build frontend only"
-	@echo "  make fmt          Format Rust code"
-	@echo "  make fmt-check    Check Rust formatting (CI)"
-	@echo "  make check        Type check Rust + TypeScript"
-	@echo "  make test         Run all Rust tests (workspace)"
-	@echo "  make test-core    Run nyro-core tests only"
-	@echo "  make test-server  Run nyro-server tests only"
-	@echo "  make smoke        Run local server smoke tests"
-	@echo "  make smoke-storage Run storage smoke tests (default sqlite + postgres)"
-	@echo "  make release-check Run check + smoke before release"
-	@echo ""
-	@echo "  make clean        Remove build artifacts"
+	@echo "make console       Build the console assets"
+	@echo "make openlynx      Build the debug CLI with its embedded console"
+	@echo "make build         Build the release CLI with its embedded console"
+	@echo "make check         Check formatting, console lint and all Rust targets"
+	@echo "make test          Run the Rust workspace tests"
+	@echo "make smoke         Exercise the CLI, gateway and browser console"
+	@echo "make release-check Run the same build, checks and tests as CI"

@@ -1,199 +1,42 @@
-name: CI
+name: OpenLynx CI
 
 on:
   push:
-    branches:
-      - master
-      - 'release/**'
+    branches: [master, 'release/**']
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    # Playwright 1.60 ships its Linux Chromium headless shell for Ubuntu 24.04.
+  check:
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v4
         with:
           version: 11
-
-      - name: Install Linux system deps
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install browser test dependencies
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev
-
-      - name: Build webui
-        run: |
-          pnpm -C webui install --frozen-lockfile
-          pnpm -C webui build
-
-      - name: Build and check the OpenLynx console
-        run: |
-          make openlynx-console
-          pnpm -C console exec eslint src/main.tsx src/console vite.config.ts
-
-      - name: Share the embedded console with Rust tests
-        uses: actions/upload-artifact@v4
-        with:
-          name: openlynx-console-assets
-          path: console/dist/
-          retention-days: 1
-
-      - name: Rust fmt check
-        run: cargo fmt --all -- --check
-
-      - name: Cargo check
-        run: cargo check --workspace --exclude nyro-desktop
-
-      - name: Exercise the OpenLynx SQLite gateway and offline console CLI
-        run: |
-          cargo build --locked -p openlynx --bin openlynx
-          python3 tests/openlynx_sqlite_smoke.py
-          python3 tests/openlynx_console_cli.py
-
-      - name: Check the embedded console in Chromium
-        run: |
-          python3 -m venv "$RUNNER_TEMP/console-browser"
-          source "$RUNNER_TEMP/console-browser/bin/activate"
-          python -m pip install playwright==1.60.0
-          python -m playwright install --with-deps --only-shell chromium
-          python tests/openlynx_console_smoke.py
-
-      - name: Build nyro-server (debug)
-        run: cargo build -p nyro-server
-
-      - name: Check nyro-server slim build (no embed-webui, no webui/dist required)
-        run: cargo check -p nyro-server --no-default-features
-
-      - name: Build nyro-tools (debug)
-        run: cargo build -p nyro-tools
-
-      - name: Upload nyro-server binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: nyro-server-linux-x86_64
-          path: target/debug/nyro-server
-          retention-days: 1
-
-      - name: Upload nyro-tools binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: nyro-tools-linux-x86_64
-          path: target/debug/nyro-tools
-          retention-days: 1
-
-  unit-tests:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Rust cache
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install Linux system deps
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config libssl-dev
-
-      - name: Restore the built OpenLynx console
-        uses: actions/download-artifact@v4
-        with:
-          name: openlynx-console-assets
-          path: console/dist
-
-      - name: Run unit tests
-        run: cargo test --workspace --exclude nyro-desktop --exclude nyro-server
-
-  e2e-proxy-tests:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    timeout-minutes: 15
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download nyro-server binary
-        uses: actions/download-artifact@v4
-        with:
-          name: nyro-server-linux-x86_64
-          path: target/debug
-
-      - name: Download nyro-tools binary
-        uses: actions/download-artifact@v4
-        with:
-          name: nyro-tools-linux-x86_64
-          path: target/debug
-
-      - name: Make binaries executable
-        run: chmod +x target/debug/nyro-server target/debug/nyro-tools
-
-      - name: Install Python test deps
-        run: python3 -m pip install -r requirements-dev.txt
-
-      - name: Run proxy E2E protocol-matrix tests
-        run: python3 -m pytest tests/e2e/proxy -vv -s -rA -m proxy
-        env:
-          NYRO_BINARY: target/debug/nyro-server
-          NYRO_TOOLS_BINARY: target/debug/nyro-tools
-
-  e2e-admin-tests:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Download nyro-server binary
-        uses: actions/download-artifact@v4
-        with:
-          name: nyro-server-linux-x86_64
-          path: target/debug
-
-      - name: Make binary executable
-        run: chmod +x target/debug/nyro-server
-
-      - name: Install Python test deps
-        run: python3 -m pip install -r requirements-dev.txt
-
-      - name: Run admin E2E tests
-        run: python3 -m pytest tests/e2e/admin -vv -s -rA -m admin
-        env:
-          NYRO_BINARY: target/debug/nyro-server
+          python3 -m pip install -r requirements-dev.txt
+          python3 -m playwright install --with-deps --only-shell chromium
+      - run: make release-check

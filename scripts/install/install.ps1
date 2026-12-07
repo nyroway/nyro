@@ -1,171 +1,59 @@
-# Nyro AI Gateway Install Script for Windows
-# Usage: irm https://raw.githubusercontent.com/nyroway/nyro/master/scripts/install/install.ps1 | iex
-#
-# Parameters (set before running):
-#   $Version = "1.0.0"   # Install specific version
-#   $DryRun = $true      # Preview commands without executing
+# Install the OpenLynx CLI for the current Windows user.
+# Set $env:VERSION to X.Y.Z or vX.Y.Z, $env:OPENLYNX_INSTALL_DIR to the
+# destination, or $env:DRY_RUN to 1 to preview the download.
+& {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
 
-if (-not $Version) { $Version = "" }
-if (-not $DryRun) { $DryRun = $false }
-
-$ErrorActionPreference = "Continue"
-
-$Repo = "nyroway/nyro"
-$AppName = "Nyro"
-$GithubApi = "https://api.github.com/repos/$Repo/releases"
-$script:ReleaseVersion = ""
-$script:DownloadUrl = ""
-$script:Filename = ""
-$script:HasError = $false
-
-function Write-ColorOutput {
-    param([string]$ForegroundColor, [string]$Message)
-    Write-Host $Message -ForegroundColor $ForegroundColor
-}
-
-function Info { Write-ColorOutput "Cyan" "[INFO] $args" }
-function Success { Write-ColorOutput "Green" "[OK] $args" }
-function Warn { Write-ColorOutput "Yellow" "[WARN] $args" }
-function Script-Error {
-    Write-ColorOutput "Red" "[ERROR] $args"
-    $script:HasError = $true
-}
-
-function Wait-AndExit {
-    param([int]$ExitCode = 0)
-    Write-Host ""
-    Write-Host "Press any key to exit..." -ForegroundColor Gray
-    $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
-    exit $ExitCode
-}
-
-function Get-ReleaseVersion {
-    if ($Version) {
-        $script:ReleaseVersion = $Version
-        Info "Using specified version: v$($script:ReleaseVersion)"
-        return $true
+    $architecture = $env:PROCESSOR_ARCHITEW6432
+    if (-not $architecture) { $architecture = $env:PROCESSOR_ARCHITECTURE }
+    $asset = switch ($architecture) {
+        'AMD64' { 'openlynx-windows-x86_64.exe' }
+        'ARM64' { 'openlynx-windows-arm64.exe' }
+        default { throw "Unsupported Windows architecture: $architecture" }
     }
 
-    Info "Fetching latest version..."
-
-    try {
-        $release = Invoke-RestMethod -Uri "$GithubApi/latest" -Headers @{
-            "User-Agent" = "Nyro-Installer"
-            "Accept"     = "application/vnd.github.v3+json"
-        } -TimeoutSec 10
-        $script:ReleaseVersion = $release.tag_name -replace "^v", ""
-        Info "Latest version: v$($script:ReleaseVersion)"
-        return $true
-    } catch {
-        Warn "GitHub API failed (rate limit?), trying fallback..."
-    }
-
-    try {
-        $latestJson = Invoke-RestMethod -Uri "https://github.com/$Repo/releases/latest/download/latest.json" -TimeoutSec 10
-        $script:ReleaseVersion = $latestJson.version -replace "^v", ""
-        Info "Latest version (from latest.json): v$($script:ReleaseVersion)"
-        return $true
-    } catch {
-        Warn "Fallback failed, trying redirect method..."
-    }
-
-    try {
-        Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue -UseBasicParsing
-    } catch {
-        $redirectUrl = $_.Exception.Response.Headers.Location
-        if ($redirectUrl -and $redirectUrl -match "/tag/v?(.+)$") {
-            $script:ReleaseVersion = $Matches[1]
-            Info "Latest version (from redirect): v$($script:ReleaseVersion)"
-            return $true
+    $base = 'https://github.com/nyroway/nyro/releases'
+    if ($env:VERSION) {
+        if ($env:VERSION -cnotmatch '\Av?([0-9]+\.[0-9]+\.[0-9]+)\z') {
+            throw 'VERSION must be X.Y.Z or vX.Y.Z'
         }
-    }
-
-    Script-Error "Failed to determine latest version. Try specifying version manually:"
-    Write-Host '  $Version = "1.0.0"; irm https://raw.githubusercontent.com/nyroway/nyro/master/scripts/install/install.ps1 | iex' -ForegroundColor Yellow
-    return $false
-}
-
-function Get-DownloadUrl {
-    $script:DownloadUrl = "https://github.com/$Repo/releases/download/v$($script:ReleaseVersion)/Nyro_$($script:ReleaseVersion)_x64-setup.exe"
-    $script:Filename = "Nyro_$($script:ReleaseVersion)_x64-setup.exe"
-
-    Info "Download URL: $($script:DownloadUrl)"
-}
-
-function Install-App {
-    $tempDir = [System.IO.Path]::GetTempPath()
-    $downloadPath = Join-Path $tempDir $script:Filename
-
-    Info "Downloading $AppName v$($script:ReleaseVersion)..."
-
-    if ($DryRun) {
-        Write-ColorOutput "Yellow" "[DRY-RUN] Invoke-WebRequest -Uri $($script:DownloadUrl) -OutFile $downloadPath"
+        $base = "$base/download/v$($Matches[1])"
     } else {
-        try {
-            $ProgressPreference = 'Continue'
-            Invoke-WebRequest -Uri $script:DownloadUrl -OutFile $downloadPath -UseBasicParsing
-        } catch {
-            Script-Error "Download failed: $_"
-            Script-Error "URL: $($script:DownloadUrl)"
-            return $false
+        $base = "$base/latest/download"
+    }
+    $installDir = $env:OPENLYNX_INSTALL_DIR
+    if (-not $installDir) { $installDir = Join-Path $env:LOCALAPPDATA 'OpenLynx\bin' }
+    $installDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installDir)
+    $destination = Join-Path $installDir 'openlynx.exe'
+    if ($env:DRY_RUN -eq '1') {
+        Write-Output "Would verify $base/$asset against $base/SHA256SUMS.txt and install $destination"
+        return
+    }
+
+    $stage = Join-Path $installDir ('.openlynx-' + [guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        $manifest = Join-Path $stage 'SHA256SUMS.txt'
+        $binary = Join-Path $stage $asset
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS.txt" -OutFile $manifest
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile $binary
+        $pattern = '\A[0-9a-f]{64}  ' + [regex]::Escape($asset) + '\z'
+        $entries = @(Get-Content -LiteralPath $manifest | Where-Object { $_ -cmatch $pattern })
+        $actual = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+        if ($entries.Count -ne 1 -or $entries[0].Substring(0, 64) -ne $actual) {
+            throw "SHA-256 verification failed for $asset"
         }
-    }
-
-    if (-not $DryRun -and -not (Test-Path $downloadPath)) {
-        Script-Error "Downloaded file not found at $downloadPath"
-        return $false
-    }
-
-    Success "Downloaded to $downloadPath"
-
-    Info "Running installer..."
-
-    if ($DryRun) {
-        Write-ColorOutput "Yellow" "[DRY-RUN] Start-Process -FilePath $downloadPath -Wait"
-    } else {
-        try {
-            Start-Process -FilePath $downloadPath -Wait
-        } catch {
-            Script-Error "Installation failed: $_"
-            return $false
+        if ([IO.File]::Exists($destination)) {
+            [IO.File]::Replace($binary, $destination, (Join-Path $stage 'previous.exe'))
+        } else {
+            [IO.File]::Move($binary, $destination)
         }
+    } finally {
+        [IO.Directory]::Delete($stage, $true)
     }
-
-    if (-not $DryRun -and (Test-Path $downloadPath)) {
-        Remove-Item $downloadPath -Force
-        Info "Cleaned up installer file"
+    Write-Output "Installed OpenLynx at $destination"
+    if (($env:PATH -split ';') -notcontains $installDir) {
+        Write-Output "Add $installDir to your PATH to run openlynx from any directory."
     }
-
-    return $true
-}
-
-# Main
-Write-Host ""
-Write-ColorOutput "Cyan" "========================================"
-Write-ColorOutput "Cyan" "    $AppName AI Gateway Installer"
-Write-ColorOutput "Cyan" "========================================"
-Write-Host ""
-
-if (-not (Get-ReleaseVersion)) {
-    Wait-AndExit 1
-}
-
-Get-DownloadUrl
-
-if (-not (Install-App)) {
-    Wait-AndExit 1
-}
-
-if ($script:HasError) {
-    Wait-AndExit 1
-}
-
-Write-Host ""
-Success "Installation complete!"
-Write-Host ""
-Info "Launch '$AppName' from the Start Menu or desktop shortcut."
-Write-Host ""
-
-if ($Host.Name -eq "ConsoleHost") {
-    Wait-AndExit 0
 }
