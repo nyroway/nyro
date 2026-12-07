@@ -85,6 +85,10 @@ export async function savePassword(newPassword: string, currentPassword?: string
   await send("password", { method: "PUT", body: JSON.stringify({ new_password: newPassword, current_password: currentPassword }) });
 }
 
+export async function clearPassword(currentPassword: string) {
+  await send("password/clear", { method: "POST", body: JSON.stringify({ current_password: currentPassword }) });
+}
+
 export function listResources(kind: ResourceKind, signal: AbortSignal) {
   return read<Resource[]>(kind, signal);
 }

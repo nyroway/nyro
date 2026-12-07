@@ -45,6 +45,6 @@ make build
 ./target/release/openlynx
 ```
 
-To set, recover or remove the optional console password, stop the gateway and run `openlynx console passwd` or `openlynx console passwd --clear` locally. [Console password](docs/standalone/rust-serve.md#console-password)
+Set, change or remove the optional console password in **Settings**. If you forget it, stop the gateway and run `openlynx console passwd` to set a new password or `openlynx console passwd --clear` to remove it. [Console password](docs/standalone/rust-serve.md#console-password)
 
 [Architecture](docs/design/architecture.md) · [SQLite schema](docs/database/schema.md) · [Testing](docs/testing/README.md) · [Release process](docs/release.md) · [Apache 2.0 license](LICENSE)

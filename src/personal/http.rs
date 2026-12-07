@@ -224,6 +224,10 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
             "/password",
             put(session::change_password).layer(password_body),
         )
+        .route(
+            "/password/clear",
+            post(session::clear_password).layer(password_body),
+        )
         .route("/:kind", get(list).post(create))
         .route("/:kind/*id", get(item).put(replace).delete(remove))
         .route_layer(middleware::from_fn_with_state(

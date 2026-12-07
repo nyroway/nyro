@@ -45,6 +45,6 @@ make build
 ./target/release/openlynx
 ```
 
-控制台可选设密码。停服后在本机执行 `openlynx console passwd` 可设置或恢复密码，执行 `openlynx console passwd --clear` 可清除密码。[控制台密码](docs/standalone/rust-serve_CN.md#控制台密码)
+可在控制台的**设置**中设置、修改或移除密码。如果忘记密码，停服后在本机执行 `openlynx console passwd` 可设置新密码，执行 `openlynx console passwd --clear` 可移除密码。[控制台密码](docs/standalone/rust-serve_CN.md#控制台密码)
 
 [架构](docs/design/architecture.md) · [SQLite 表结构](docs/database/schema.md) · [测试](docs/testing/README.md) · [发布流程](docs/release.md) · [Apache 2.0 许可证](LICENSE)

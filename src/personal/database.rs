@@ -31,7 +31,7 @@ enum Command {
     Summary(Option<LogKind>, Reply<LogSummary>),
     Settings(Reply<Settings>),
     SetSettings(Settings, Reply<Settings>),
-    SetPassword(ConsolePassword, Reply<()>),
+    SetPassword(Option<ConsolePassword>, Reply<()>),
     ProviderCatalog(Reply<Option<String>>),
     SetProviderCatalog(String, Reply<()>),
     Close,
@@ -150,7 +150,10 @@ impl Database {
             .await
     }
 
-    pub(super) async fn set_password(&self, password: ConsolePassword) -> Result<(), Error> {
+    pub(super) async fn set_password(
+        &self,
+        password: Option<ConsolePassword>,
+    ) -> Result<(), Error> {
         self.request(|reply| Command::SetPassword(password, reply))
             .await
     }
@@ -225,7 +228,7 @@ async fn run(
                 let _ = reply.send(store.set_settings(settings).await);
             }
             Some(Command::SetPassword(password, reply)) => {
-                let _ = reply.send(store.set_console_password(Some(&password)).await);
+                let _ = reply.send(store.set_console_password(password.as_ref()).await);
             }
             Some(Command::ProviderCatalog(reply)) => {
                 let _ = reply.send(store.provider_catalog().await);
