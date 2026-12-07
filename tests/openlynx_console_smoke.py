@@ -507,6 +507,28 @@ def verify_console_login(directory, browser):
             assert tab.evaluate("([a, b]) => Object.values(localStorage).every(v => !v.includes(a) && !v.includes(b))",
                                 [first, second])
 
+        keys.unroute("**/console/api/v1/keys")
+        submit_login(settings, second)
+        remove = settings.get_by_role("button", name="Remove password", exact=True)
+        remove.click()
+        expect(current).to_be_focused()
+        expect(settings.get_by_label("New password", exact=True)).to_have_count(0)
+        settings.get_by_role("button", name="Cancel", exact=True).click()
+        expect(settings.get_by_role("button", name="Change password")).to_be_visible()
+        remove.click()
+        current.fill("incorrect")
+        remove.click()
+        expect(settings.get_by_role("alert")).to_contain_text("current password")
+        current.fill(second)
+        remove.click()
+        expect(settings.get_by_role("button", name="Set password")).to_be_visible()
+        expect(settings).to_have_url(origin + "/console/settings")
+        assert not any(cookie["name"] == f"openlynx_console_{listen}" for cookie in profile.cookies())
+        expect(remove).to_have_count(0)
+        expect(current).to_have_count(0)
+        expect(keys.get_by_role("button", name="default", exact=True)).to_be_visible()
+        expect(keys.get_by_role("button", name="Sign out")).to_have_count(0)
+
 
 def main():
     with ExitStack() as stack:

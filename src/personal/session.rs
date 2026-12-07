@@ -41,14 +41,18 @@ enum PasswordState {
 
 enum AccessError {
     LoginRequired,
-    StorageUnknown,
+    InvalidCurrentPassword,
+    Control(Error),
 }
 
 impl IntoResponse for AccessError {
     fn into_response(self) -> Response {
         match self {
             Self::LoginRequired => error(StatusCode::UNAUTHORIZED, "login_required"),
-            Self::StorageUnknown => ApiError(Error::OutcomeUnknown).into_response(),
+            Self::InvalidCurrentPassword => {
+                error(StatusCode::FORBIDDEN, "invalid_current_password")
+            }
+            Self::Control(reason) => ApiError(reason).into_response(),
         }
     }
 }
@@ -87,7 +91,7 @@ impl Sessions {
     fn password(&self) -> Result<Option<&ConsolePassword>, AccessError> {
         match &self.password {
             PasswordState::Known(password) => Ok(password.as_ref()),
-            PasswordState::Unknown => Err(AccessError::StorageUnknown),
+            PasswordState::Unknown => Err(AccessError::Control(Error::OutcomeUnknown)),
         }
     }
 
@@ -142,6 +146,14 @@ impl Sessions {
             "{}={token}; Path=/console/api/v1; HttpOnly; SameSite=Strict; Max-Age={seconds}",
             self.cookie_name
         )
+    }
+
+    fn signed_out_response(&self) -> Response {
+        (
+            StatusCode::NO_CONTENT,
+            [(header::SET_COOKIE, self.cookie("", 0))],
+        )
+            .into_response()
     }
 }
 
@@ -222,11 +234,7 @@ pub(super) async fn login(
 pub(super) async fn logout(State(console): State<Arc<Console>>, headers: HeaderMap) -> Response {
     let mut sessions = console.sessions.lock().await;
     sessions.revoke(&headers);
-    (
-        StatusCode::NO_CONTENT,
-        [(header::SET_COOKIE, sessions.cookie("", 0))],
-    )
-        .into_response()
+    sessions.signed_out_response()
 }
 
 #[derive(Deserialize)]
@@ -245,6 +253,39 @@ pub(super) async fn change_password(
         Ok(change) => change,
         Err(reason) => return invalid_json(reason),
     };
+    update_password(
+        console,
+        headers,
+        change.current_password,
+        Some(change.new_password),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PasswordClear {
+    current_password: String,
+}
+
+pub(super) async fn clear_password(
+    State(console): State<Arc<Console>>,
+    headers: HeaderMap,
+    body: Result<Json<PasswordClear>, JsonRejection>,
+) -> Response {
+    let Json(clear) = match body {
+        Ok(clear) => clear,
+        Err(reason) => return invalid_json(reason),
+    };
+    update_password(console, headers, Some(clear.current_password), None).await
+}
+
+async fn update_password(
+    console: Arc<Console>,
+    headers: HeaderMap,
+    current_password: Option<String>,
+    new_password: Option<String>,
+) -> Response {
     // Persist and invalidate every session as one operation, even after a client disconnects.
     tokio::spawn(async move {
         let mut sessions = console.sessions.lock().await;
@@ -252,29 +293,32 @@ pub(super) async fn change_password(
             Ok(current) => current.cloned(),
             Err(reason) => return reason.into_response(),
         };
+        if current.is_none() && new_password.is_none() {
+            return sessions.signed_out_response();
+        }
         let password = tokio::task::spawn_blocking(move || {
-            if current.is_some_and(|p| !change.current_password.is_some_and(|old| p.verifies(&old)))
+            if let Some(stored) = current
+                && !current_password.is_some_and(|old| stored.verifies(&old))
             {
-                return Ok(None);
+                return Err(AccessError::InvalidCurrentPassword);
             }
-            ConsolePassword::hash(&change.new_password).map(Some)
+            new_password
+                .as_deref()
+                .map(ConsolePassword::hash)
+                .transpose()
+                .map_err(AccessError::Control)
         })
         .await;
         let password = match password {
-            Ok(Ok(Some(password))) => password,
-            Ok(Ok(None)) => return error(StatusCode::FORBIDDEN, "invalid_current_password"),
-            Ok(Err(reason)) => return ApiError(reason).into_response(),
+            Ok(Ok(password)) => password,
+            Ok(Err(reason)) => return reason.into_response(),
             Err(_) => return ApiError(Error::Storage).into_response(),
         };
         match console.database.set_password(password.clone()).await {
             Ok(()) => {
-                sessions.password = PasswordState::Known(Some(password));
+                sessions.password = PasswordState::Known(password);
                 sessions.tokens.clear();
-                (
-                    StatusCode::NO_CONTENT,
-                    [(header::SET_COOKIE, sessions.cookie("", 0))],
-                )
-                    .into_response()
+                sessions.signed_out_response()
             }
             Err(Error::OutcomeUnknown) => {
                 sessions.password = PasswordState::Unknown;
@@ -325,11 +369,11 @@ mod tests {
         for headers in [HeaderMap::new(), cookie] {
             assert!(matches!(
                 sessions.authorized(&headers),
-                Err(AccessError::StorageUnknown)
+                Err(AccessError::Control(Error::OutcomeUnknown))
             ));
             assert!(matches!(
                 sessions.status(&headers),
-                Err(AccessError::StorageUnknown)
+                Err(AccessError::Control(Error::OutcomeUnknown))
             ));
         }
     }

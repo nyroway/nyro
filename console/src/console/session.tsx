@@ -72,7 +72,7 @@ function Login({ c, onSuccess }: { c: Copy; onSuccess: (session: Session) => voi
 }
 
 export function SessionGate({ c, language, children }: {
-  c: Copy; language: ReactNode; children: (session: Session, lock: () => void) => ReactNode;
+  c: Copy; language: ReactNode; children: (session: Session, endSession: (passwordSet: boolean) => void) => ReactNode;
 }) {
   const client = useQueryClient();
   const query = useQuery({
@@ -83,16 +83,17 @@ export function SessionGate({ c, language, children }: {
     refetchInterval: 60_000,
     refetchOnWindowFocus: "always",
   });
-  const lock = useCallback(() => {
-    replaceSession(client, signedOut);
-    sessionChannel?.postMessage("signed-out");
+  const endSession = useCallback((passwordSet: boolean) => {
+    replaceSession(client, { password_set: passwordSet, authenticated: false });
+    sessionChannel?.postMessage(passwordSet ? "signed-out" : "password-cleared");
   }, [client]);
 
   useEffect(() => {
+    const lock = () => endSession(true);
     const recheck = () => { void client.invalidateQueries({ queryKey: sessionKey }); };
     const otherTabChanged = ({ data }: MessageEvent) => {
       if (data === "signed-out") replaceSession(client, signedOut);
-      if (data === "signed-in") recheck();
+      if (data === "signed-in" || data === "password-cleared") recheck();
     };
     sessionChannel?.addEventListener("message", otherTabChanged);
     const restore = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
@@ -105,12 +106,12 @@ export function SessionGate({ c, language, children }: {
       window.removeEventListener("focus", recheck);
       window.removeEventListener("pageshow", restore);
     };
-  }, [client, lock]);
+  }, [client, endSession]);
 
   const session = query.data;
   const allowed = !query.isError && session && (session.password_set === false || session.authenticated === true);
   useEffect(() => { if (!allowed) document.title = c.signIn + " · OpenLynx"; }, [allowed, c.signIn]);
-  if (allowed) return <WorkspaceCache key={session.password_set ? "protected" : "open"}>{children(session, lock)}</WorkspaceCache>;
+  if (allowed) return <WorkspaceCache key={session.password_set ? "protected" : "open"}>{children(session, endSession)}</WorkspaceCache>;
 
   return (
     <div className="session-page">

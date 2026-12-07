@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ConsoleApiError, getSettings, savePassword, saveSettings } from "./api";
+import { clearPassword, ConsoleApiError, getSettings, savePassword, saveSettings } from "./api";
 import { OpenLynxMark } from "./brand-logo";
 import type { Copy } from "./copy";
 import { QueryError } from "./request-logs";
@@ -10,35 +10,51 @@ import { useToast } from "./toast-context";
 interface PasswordProps {
   c: Copy;
   passwordSet: boolean;
-  onPasswordSaved: () => void;
+  onPasswordChanged: (passwordSet: boolean) => void;
 }
 
-function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
+function PasswordForm({ c, passwordSet, onPasswordChanged }: PasswordProps) {
+  const notify = useToast();
+  const currentInput = useRef<HTMLInputElement>(null);
+  const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<"passwordMismatch" | "incorrectCurrent" | "passwordTooLong" | "passwordSaveFailed" | null>(null);
+  const [error, setError] = useState<"passwordMismatch" | "incorrectCurrent" | "passwordTooLong" | "passwordUpdateFailed" | null>(null);
+
+  function toggleRemoval() {
+    currentInput.current?.form?.reset();
+    currentInput.current?.focus();
+    setError(null);
+    setRemoving(value => !value);
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const next = String(fields.get("new_password"));
-    if (next !== fields.get("confirm_password")) {
-      setError("passwordMismatch");
-      return;
-    }
-    if (new TextEncoder().encode(next).byteLength > 1024) {
-      setError("passwordTooLong");
-      return;
-    }
+    const current = String(fields.get("current_password") ?? "");
     setBusy(true);
     setError(null);
     try {
-      await savePassword(next, passwordSet ? String(fields.get("current_password")) : undefined);
+      if (removing) {
+        await clearPassword(current);
+        notify(c.passwordRemoved);
+      } else {
+        const next = String(fields.get("new_password"));
+        if (next !== fields.get("confirm_password")) {
+          setError("passwordMismatch");
+          return;
+        }
+        if (new TextEncoder().encode(next).byteLength > 1024) {
+          setError("passwordTooLong");
+          return;
+        }
+        await savePassword(next, passwordSet ? current : undefined);
+      }
       form.reset();
-      onPasswordSaved();
+      onPasswordChanged(!removing);
     } catch (cause) {
-      setError(cause instanceof ConsoleApiError && cause.code === "invalid_current_password" ? "incorrectCurrent" : "passwordSaveFailed");
+      setError(cause instanceof ConsoleApiError && cause.code === "invalid_current_password" ? "incorrectCurrent" : "passwordUpdateFailed");
     } finally {
       setBusy(false);
     }
@@ -48,14 +64,15 @@ function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
     <section className="settings-section">
       <div>
         <h2 id="password-heading">{c.consolePassword}</h2>
-        <p className="settings-desc">{passwordSet ? c.changePasswordHint : c.setPasswordHint}</p>
+        <p id="password-hint" className="settings-desc">{removing ? c.removePasswordHint : passwordSet ? c.changePasswordHint : c.setPasswordHint}</p>
       </div>
-      <form className="settings-body" aria-labelledby="password-heading" onSubmit={submit}>
+      <form className="settings-body" aria-labelledby="password-heading" aria-describedby="password-hint" onSubmit={submit}>
         <fieldset className="resource-fields" disabled={busy} onChange={() => setError(null)}>
           {passwordSet && (
             <label>
               {c.currentPassword}
               <input
+                ref={currentInput}
                 name="current_password"
                 type="password"
                 autoComplete="current-password"
@@ -65,31 +82,42 @@ function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
               />
             </label>
           )}
-          <label>
-            {c.newPassword}
-            <input
-              name="new_password"
-              type="password"
-              autoComplete="new-password"
-              required
-              aria-invalid={error === "passwordTooLong"}
-              aria-describedby={error === "passwordTooLong" ? "password-error" : undefined}
-            />
-          </label>
-          <label>
-            {c.confirmPassword}
-            <input
-              name="confirm_password"
-              type="password"
-              autoComplete="new-password"
-              required
-              aria-invalid={error === "passwordMismatch"}
-              aria-describedby={error === "passwordMismatch" ? "password-error" : undefined}
-            />
-          </label>
+          {!removing && (
+            <>
+              <label>
+                {c.newPassword}
+                <input
+                  name="new_password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  aria-invalid={error === "passwordTooLong"}
+                  aria-describedby={error === "passwordTooLong" ? "password-error" : undefined}
+                />
+              </label>
+              <label>
+                {c.confirmPassword}
+                <input
+                  name="confirm_password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  aria-invalid={error === "passwordMismatch"}
+                  aria-describedby={error === "passwordMismatch" ? "password-error" : undefined}
+                />
+              </label>
+            </>
+          )}
           {error && <p id="password-error" className="form-error" role="alert">{c[error]}</p>}
           <div className="form-actions">
-            <button type="submit" className="button primary">{passwordSet ? c.changePassword : c.setPassword}</button>
+            <button type="submit" className={removing ? "button danger" : "button primary"}>
+              {removing ? c.removePassword : passwordSet ? c.changePassword : c.setPassword}
+            </button>
+            {passwordSet && (
+              <button type="button" className={removing ? "button" : "button danger"} onClick={toggleRemoval}>
+                {removing ? c.cancel : c.removePassword}
+              </button>
+            )}
           </div>
         </fieldset>
       </form>
@@ -100,7 +128,7 @@ function PasswordForm({ c, passwordSet, onPasswordSaved }: PasswordProps) {
 export function Settings({
   c,
   passwordSet,
-  onPasswordSaved,
+  onPasswordChanged,
   themeMode,
   setThemeMode,
 }: PasswordProps & {
@@ -199,7 +227,7 @@ export function Settings({
           )}
         </section>
 
-        <PasswordForm c={c} passwordSet={passwordSet} onPasswordSaved={onPasswordSaved} />
+        <PasswordForm c={c} passwordSet={passwordSet} onPasswordChanged={onPasswordChanged} />
 
         <section className="settings-section">
           <div>

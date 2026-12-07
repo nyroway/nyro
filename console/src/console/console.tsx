@@ -52,13 +52,13 @@ export function Console() {
   return (
     <ToastProvider>
       <SessionGate c={c} language={language}>
-        {(session, lock) => (
+        {(session, endSession) => (
           <Workspace
             c={c}
             locale={locale}
             language={language}
             session={session}
-            lock={lock}
+            endSession={endSession}
             themeMode={theme.mode}
             resolvedTheme={theme.resolved}
             setThemeMode={theme.setMode}
@@ -75,7 +75,7 @@ function Workspace({
   locale,
   language,
   session,
-  lock,
+  endSession,
   themeMode,
   resolvedTheme,
   setThemeMode,
@@ -85,7 +85,7 @@ function Workspace({
   locale: Locale;
   language: ReactNode;
   session: Session;
-  lock: () => void;
+  endSession: (passwordSet: boolean) => void;
   themeMode: ThemeMode;
   resolvedTheme: "dark" | "light";
   setThemeMode: (mode: ThemeMode) => void;
@@ -130,7 +130,7 @@ function Workspace({
     setLogoutState("busy");
     try {
       await signOut();
-      lock();
+      endSession(true);
     } catch {
       setLogoutState("failed");
     }
@@ -345,7 +345,7 @@ function Workspace({
                 <Settings
                   c={c}
                   passwordSet={session.password_set}
-                  onPasswordSaved={lock}
+                  onPasswordChanged={endSession}
                   themeMode={themeMode}
                   setThemeMode={setThemeMode}
                 />

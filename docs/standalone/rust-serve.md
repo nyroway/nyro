@@ -46,6 +46,8 @@ A reverse proxy on loopback also appears local to the gateway. Forward only the 
 
 Local access is open by default. In **Settings**, enter the new password twice to enable login. To change it from the browser, sign in and enter the current password as well. Setting or changing the password signs out all browsers. Sessions expire after 12 hours or when the gateway restarts. When 64 sessions are active, a new login signs out the oldest one. LLM and MCP clients continue to use their own API keys.
 
+To restore passwordless local access while the gateway is running, choose **Remove password** in **Settings**, enter the current password and confirm. All console sessions end immediately. You stay on the settings page and can set a password again at any time.
+
 If you forget the password, stop the gateway that owns the SQLite file. Run one of these commands on the host, then restart the gateway.
 
 ```sh
@@ -61,6 +63,7 @@ Both commands select the same database as the gateway. An explicit `--database P
 | `POST session` | Send `{"password":"…"}` to sign in. Success sets an HttpOnly, SameSite=Strict session cookie. |
 | `DELETE session` | Signs out the current browser. |
 | `PUT password` | Send `new_password` and, when a password is set, `current_password` with a valid session. Success returns 204. |
+| `POST password/clear` | Send `current_password` with a valid session to remove the password. Success returns 204 and expires the session cookie. Repeating the request on a passwordless console returns 204. |
 
 ### Managing resources
 

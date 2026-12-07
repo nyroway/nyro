@@ -123,7 +123,25 @@ def exercise_password(root):
                 expect=403)
     with gateway("password-restart"):
         api("GET", "settings", cookie=last, expect=401)
-        assert api("GET", "settings", cookie=login("second-local-password")) == {"log_retention_days": 7}
+        owner = login("second-local-password")
+        other = login("second-local-password")
+        confirmation = {"current_password": "second-local-password"}
+        api("POST", "password/clear", confirmation, expect=401)
+        api("POST", "password/clear", {}, owner, expect=422)
+        assert api("POST", "password/clear", {"current_password": "wrong"}, owner,
+                   expect=403)["error"]["code"] == "invalid_current_password"
+        assert api("GET", "session", cookie=owner)["authenticated"]
+        assert api("GET", "settings", cookie=other) == {"log_retention_days": 7}
+        api("POST", "password/clear", confirmation, owner, expect=204)
+        api("POST", "password/clear", confirmation, owner, expect=204)
+        for cookie in (None, owner, other):
+            assert api("GET", "session", cookie=cookie) == {"password_set": False, "authenticated": False}
+        assert api("GET", "settings") == {"log_retention_days": 7}
+        request(listen, "GET", "/v1/models", expect=401)
+        assert request(listen, "GET", "/v1/models", key=client)["data"] == []
+    with gateway("web-password-cleared"):
+        assert api("GET", "session") == {"password_set": False, "authenticated": False}
+        api("PUT", "password", {"new_password": "offline-recovery-fixture"}, expect=204)
     subprocess.run([BINARY, "console", "passwd", "--clear", "--database", db], check=True, capture_output=True)
     with gateway("password-cleared"):
         assert api("GET", "session", cookie=last) == {"password_set": False, "authenticated": False}
