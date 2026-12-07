@@ -30,4 +30,6 @@ On a Linux runner, use `python3 -m playwright install --with-deps chromium` to i
 | `openlynx_console_cli.py` | Hidden password prompts, offline recovery and clearing |
 | `openlynx_console_smoke.py` | Browser workflows for managing resources, credentials, settings, login and logs |
 
+The replay suite exercises 37 native recordings. The separate conversion matrix sends OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Gemini generateContent through each of the four upstream protocols, once with JSON and once with SSE. This covers 32 client/upstream/response combinations. [Replay fixtures](../../tests/fixtures)
+
 `make release-check` combines the checks, Rust tests and process-level suite. For schema details and operational behavior see the [SQLite schema](../database/schema.md) and [gateway guide](../standalone/rust-serve.md).
