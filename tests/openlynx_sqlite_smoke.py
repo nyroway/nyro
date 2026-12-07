@@ -1,9 +1,8 @@
-"""Run after cargo build -p nyro --bin openlynx. All traffic stays on loopback."""
+"""Exercise personal SQLite persistence, request logs, console access and live resource edits."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from html.parser import HTMLParser
 from http.client import HTTPConnection
-from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import sqlite3
@@ -12,12 +11,11 @@ import tempfile
 import threading
 from urllib.parse import quote
 
-from mcp_gateway_smoke import RESULT, REVISION, UPSTREAM, Upstream, request_http, wait
-from rust_resource_smoke import BINARY, port, process
+from openlynx_smoke import (
+    BINARY, MODEL, PUBLIC_MODEL, RESULT, UPSTREAM, VENDOR_KEY, LocalUpstream, local_upstream,
+    mcp, port, process, request, request_http, wait,
+)
 
-MODEL = "openlynx/team/assistant"
-PUBLIC_MODEL = "team/assistant"
-VENDOR_KEY = "env.OPENLYNX_SQLITE_FIXTURE"
 CLIENT_ERROR = range(400, 500)
 
 
@@ -54,57 +52,6 @@ def check_console(listen):
     status, mime, _ = request_http(listen, "GET", "/console/api/v1/logs?kind=unknown")
     assert status == 400 and "application/json" in mime
     assert request_http(listen, "GET", "/console/api/v1/provider-catalog/refresh")[0] == 405
-
-
-class LocalUpstream(Upstream):
-    def do_POST(self):
-        if not self.path.partition("?")[0].endswith("/v1/chat/completions"):
-            return super().do_POST()
-        if self.headers.get("Authorization") != f"Bearer {VENDOR_KEY}":
-            return self.send_error(401)
-        value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if value["messages"][0]["content"] == "hold":
-            self.server.started.set()
-            if not self.server.release.wait(8):
-                return self.send_error(504)
-        result = {"id": "chat", "object": "chat.completion", "created": 1, "model": value["model"],
-                  "choices": [{"index": 0, "message": {"role": "assistant", "content": self.path},
-                               "finish_reason": "stop"}]}
-        if value["messages"][0]["content"] == "private-usage-fixture":
-            result["usage"] = {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
-        elif value["messages"][0]["content"] == "zero-usage-fixture":
-            result["usage"] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-        data = json.dumps(result).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-
-def request(listen, method, path, value=None, *, key=None, headers=None, expect=200):
-    headers = {"Content-Type": "application/json", **(headers or {})}
-    if key is not None:
-        headers["Authorization"] = f"Bearer {key}"
-    status, mime, body = request_http(listen, method, path, value, headers)
-    expected = (expect,) if isinstance(expect, int) else expect
-    assert status in expected, f"{method} {path} returned {status}, expected {expected}"
-    return json.loads(body) if body and "application/json" in mime else None
-
-
-def mcp(listen, key, method="tools/list", name=None, expect=200):
-    params = {"_meta": {"io.modelcontextprotocol/protocolVersion": REVISION,
-                        "io.modelcontextprotocol/clientInfo": {"name": "sqlite-smoke", "version": "1"},
-                        "io.modelcontextprotocol/clientCapabilities": {}}}
-    headers = {"Accept": "application/json, text/event-stream", "Mcp-Method": method,
-               "MCP-Protocol-Version": REVISION}
-    if method == "tools/list":
-        params["cursor"] = "next-page"
-    else:
-        params.update(name=name, arguments={})
-        headers["Mcp-Name"] = name
-    return request(listen, "POST", "/mcp/files", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
-                   key=key, headers=headers, expect=expect)
 
 
 def exercise_password(root):
@@ -418,18 +365,14 @@ def exercise(root, upstream):
 
 def main():
     with tempfile.TemporaryDirectory(prefix="openlynx-sqlite-") as directory, \
-            ThreadingHTTPServer(("127.0.0.1", 0), LocalUpstream) as upstream:
+            local_upstream(LocalUpstream) as upstream:
         upstream.started = threading.Event()
         upstream.release = threading.Event()
-        thread = threading.Thread(target=upstream.serve_forever, daemon=True)
-        thread.start()
         try:
             exercise_password(Path(directory))
             exercise(Path(directory), upstream)
         finally:
             upstream.release.set()
-            upstream.shutdown()
-            thread.join()
     print("OpenLynx personal SQLite gateway smoke passed")
 
 

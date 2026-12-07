@@ -1,0 +1,21 @@
+{
+  "id": "chat_1",
+  "object": "chat.completion",
+  "created": 1,
+  "model": "fixture",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "OpenLynx replay"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 3,
+    "completion_tokens": 2,
+    "total_tokens": 5
+  }
+}

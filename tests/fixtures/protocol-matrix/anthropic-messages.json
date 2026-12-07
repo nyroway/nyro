@@ -1,0 +1,18 @@
+{
+  "id": "msg_1",
+  "type": "message",
+  "role": "assistant",
+  "model": "fixture",
+  "content": [
+    {
+      "type": "text",
+      "text": "OpenLynx replay"
+    }
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 3,
+    "output_tokens": 2
+  }
+}

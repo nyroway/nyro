@@ -1,18 +1,17 @@
-"""Browser acceptance for the embedded console. See docs/standalone/rust-serve.md."""
+"""Browser acceptance for the embedded OpenLynx console."""
 from contextlib import ExitStack, closing
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 import re
 import tempfile
-import threading
 import sqlite3
 import time
 
 from playwright.sync_api import expect, sync_playwright
 
-from mcp_gateway_smoke import UPSTREAM, request_http, wait
-from openlynx_sqlite_smoke import LocalUpstream, MODEL, PUBLIC_MODEL, VENDOR_KEY, mcp, request
-from rust_resource_smoke import port, process
+from openlynx_smoke import (
+    MODEL, PUBLIC_MODEL, UPSTREAM, VENDOR_KEY, LocalUpstream, local_upstream,
+    mcp, port, process, request, request_http, wait,
+)
 
 
 def console_page(browser):
@@ -512,9 +511,7 @@ def verify_console_login(directory, browser):
 def main():
     with ExitStack() as stack:
         directory = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="openlynx-console-")))
-        upstream = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), LocalUpstream))
-        threading.Thread(target=upstream.serve_forever, daemon=True).start()
-        stack.callback(upstream.shutdown)
+        upstream = stack.enter_context(local_upstream(LocalUpstream))
         playwright = stack.enter_context(sync_playwright())
         browser = playwright.chromium.launch()
         stack.callback(browser.close)

@@ -1,16 +1,34 @@
 """Exercise YAML and quick model startup through the real CLI with one local upstream."""
+from http.server import BaseHTTPRequestHandler
+import json
 import os
 from pathlib import Path
 import tempfile
-import threading
-from http.server import ThreadingHTTPServer
 
-from rust_resource_smoke import Upstream, port, process, request, wait_for
+from openlynx_smoke import local_upstream, port, process, request, request_http, wait
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        assert self.path == "/v1/chat/completions"
+        assert self.headers.get("Authorization") == "Bearer upstream-test-secret"
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        response = {"id": "smoke", "object": "chat.completion", "created": 1, "model": body["model"],
+                    "choices": [{"index": 0, "message": {"role": "assistant", "content": "Hello"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}}
+        data = json.dumps(response).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
 
 def main():
-    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream:
-        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as directory, local_upstream(Upstream) as upstream:
         root = Path(directory)
         config = root / "gateway.yaml"
         profile = root / "profile"
@@ -36,11 +54,10 @@ def main():
                 if configured_key:
                     yaml += "keys: [{id: local, key: env.OPENLYNX_SMOKE_CLIENT_KEY}]\n"
                 config.write_text(yaml)
-            listen = f"127.0.0.1:{port()}"
-            base = f"http://{listen}"
+            listen = port()
             body = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
-            with process(root, name, *args, "--listen", listen, env=env):
-                wait_for(lambda: request(base, "/readyz")[0] == 200)
+            with process(root, name, *args, "--listen", f"127.0.0.1:{listen}", env=env) as child:
+                wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
                 if configured_key:
                     assert not key_file.exists()
                     client = configured_key
@@ -49,16 +66,16 @@ def main():
                     assert client and (default_key is None or client == default_key)
                     default_key = client
                 for key in (None, "wrong-key", "upstream-test-secret"):
-                    assert request(base, "/v1/models", token=key)[0] == 401
-                    assert request(base, "/v1/chat/completions", "POST", body, key)[0] == 401
-                status, models = request(base, "/v1/models", token=client)
-                assert status == 200 and [m["id"] for m in models["data"]] == [model]
+                    request(listen, "GET", "/v1/models", key=key, expect=401)
+                    request(listen, "POST", "/v1/chat/completions", body, key=key, expect=401)
+                models = request(listen, "GET", "/v1/models", key=client)
+                assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "Nyro")]
                 if "--config" in args:
                     config.write_text("invalid YAML after startup: [")
-                status, response = request(base, "/v1/chat/completions", "POST", body, client)
-                assert status == 200 and response["model"] == model
-                assert request(base, "/console/")[0] == 404
-                assert request(base, "/console/api/v1/models")[0] == 404
+                response = request(listen, "POST", "/v1/chat/completions", body, key=client)
+                assert response["model"] == model
+                request(listen, "GET", "/console/", expect=404)
+                request(listen, "GET", "/console/api/v1/models", expect=404)
         for provider, model, variable in [
             ("deepseek", "deepseek-flash", "DEEPSEEK_API_KEY"),
             ("openai", "text-embedding-3-small", "OPENAI_API_KEY"),
@@ -66,15 +83,13 @@ def main():
             ("google", "gemini-2.5-flash", "GOOGLE_API_KEY"),
             ("openrouter", "openrouter/free", "OPENROUTER_API_KEY"),
         ]:
-            listen = f"127.0.0.1:{port()}"
-            base = f"http://{listen}"
-            with process(root, provider, "--model", f"{provider}/{model}", "--listen", listen,
-                         env={**env, variable: "catalog-test-key"}):
-                wait_for(lambda: request(base, "/readyz")[0] == 200)
-                status, models = request(base, "/v1/models", token=default_key)
-                assert status == 200 and [m["id"] for m in models["data"]] == [model]
+            listen = port()
+            with process(root, provider, "--model", f"{provider}/{model}", "--listen", f"127.0.0.1:{listen}",
+                         env={**env, variable: "catalog-test-key"}) as child:
+                wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+                models = request(listen, "GET", "/v1/models", key=default_key)
+                assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "Nyro")]
         assert not (profile / ".openlynx" / "openlynx.db").exists()
-        upstream.shutdown()
     print("OpenLynx YAML and quick model gateway smoke passed")
 
 

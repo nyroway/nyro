@@ -19,7 +19,7 @@ import threading
 import time
 
 
-FIXTURES = Path(__file__).resolve().parent / "e2e" / "fixtures"
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "protocol"
 
 
 def sse_data(body, include_names=False):

@@ -2,7 +2,7 @@
 
 Pipeline orchestrated by these fixtures:
 
-  1. Scan ``tests/e2e/fixtures/<protocol>/<vendor>/*.jsonl`` collecting every
+  1. Scan ``tests/fixtures/protocol/<protocol>/<vendor>/*.jsonl`` collecting every
      ``replay_model`` string.
   2. Spawn one ``nyro-tools replay`` subprocess per protocol on ports
      25208-25211 (or ephemeral if those are busy).
@@ -70,7 +70,7 @@ NYRO_BASE_URL_PATH: dict[str, str] = {
 }
 
 DEFAULT_REPLAY_PORTS: tuple[int, ...] = (25208, 25209, 25210, 25211)
-FIXTURES_ROOT = Path(__file__).resolve().parents[2] / "e2e" / "fixtures"
+FIXTURES_ROOT = Path(__file__).resolve().parents[2] / "fixtures" / "protocol"
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +254,7 @@ def replay_cluster(
 ) -> Iterator[dict[str, int]]:
     if not any(replay_models.values()):
         pytest.skip(
-            "no fixtures recorded under tests/e2e/fixtures/ — "
+            "no fixtures recorded under tests/fixtures/protocol/ — "
             "run `nyro-tools record` to populate at least one vendor first"
         )
     ports = _choose_ports()
