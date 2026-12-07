@@ -1,23 +1,15 @@
 # Rust
 target/
 
-# Node / WebUI
-webui/node_modules/
-webui/dist/
-webui/.vite/
-webui/package-lock.json
+# Retired application work directories with local artifacts
+/webui/
+/src-tauri/
 
+# Embedded console
 console/node_modules/
 console/dist/
 console/.vite/
 console/package-lock.json
-
-# Tauri
-src-tauri/target/
-src-tauri/gen/
-src-tauri/.env
-src-tauri/icons/android/
-src-tauri/icons/ios/
 
 # SQLite runtime data
 *.db

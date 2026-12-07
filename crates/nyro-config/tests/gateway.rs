@@ -1,5 +1,5 @@
 use nyro_config::gateway::{
-    Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, accepts_catalog_model,
+    Compiled, Config, MAX_CONFIG_BYTES, Mcp, Model, Provider, StoredConfig, accepts_catalog_model,
     validate_client_key,
 };
 
@@ -30,7 +30,7 @@ fn documented_example_compiles_offline() {
     assert_eq!(config.mcp.servers["docs"].allowed_tools, ["search"]);
 }
 
-fn load(yaml: &str) -> anyhow::Result<nyro_config::compile::Compiled> {
+fn load(yaml: &str) -> anyhow::Result<Compiled> {
     Config::from_yaml_with(yaml, |name| match name {
         "ENDPOINT" => Some("http://localhost:4321/prefix/messages?version=2".into()),
         "UPSTREAM" => Some("test-upstream".into()),

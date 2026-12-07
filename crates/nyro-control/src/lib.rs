@@ -1,10 +1,7 @@
-//! Durable gateway resources; each save is an atomic desired-state change.
+//! SQLite storage for the personal gateway.
 pub mod personal;
 #[cfg(windows)]
 pub mod private_file;
-pub mod resource;
-pub use resource::{POSTGRES_SCHEMA, Store};
-pub const MAX_CONFIG_BYTES: usize = 1_048_576;
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("configuration storage failed")]

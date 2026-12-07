@@ -62,6 +62,3 @@ async fn dispatch(State(app): State<App>, mut request: Request) -> Response {
     let (parts, source) = response.into_parts();
     Response::from_parts(parts, body::retain(source, lease, deadline, &app.tracker))
 }
-
-#[cfg(test)]
-mod tests;
