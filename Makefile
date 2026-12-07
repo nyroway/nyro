@@ -37,8 +37,8 @@ openlynx: openlynx-console
 	cargo build --locked -p nyro --bin openlynx
 
 openlynx-console:
-	pnpm -C webui-new install --frozen-lockfile
-	pnpm -C webui-new build
+	pnpm -C console install --frozen-lockfile
+	pnpm -C console build
 
 # Format all Rust code
 fmt:

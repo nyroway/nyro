@@ -239,7 +239,7 @@ Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new rev
 
 ## Local verification
 
-Build once with `make openlynx` (Rust, Node.js 22.13+ and pnpm 11). On systems without Make, run `pnpm -C webui-new install --frozen-lockfile`, `pnpm -C webui-new build`, then `cargo build --locked -p nyro --bin openlynx`. Rebuild the frontend after UI edits and then rebuild the binary. The binary embeds the resulting files. Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
+Build once with `make openlynx` (Rust, Node.js 22.13+ and pnpm 11). On systems without Make, run `pnpm -C console install --frozen-lockfile`, `pnpm -C console build`, then `cargo build --locked -p nyro --bin openlynx`. Rebuild the frontend after UI edits and then rebuild the binary. The binary embeds the resulting files. Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
 
 On Unix, run `python3 tests/openlynx_console_cli.py` to exercise offline password recovery through a terminal with hidden input.
 

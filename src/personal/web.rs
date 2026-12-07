@@ -8,7 +8,7 @@ use axum::{
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "webui-new/dist/assets/"]
+#[folder = "console/dist/assets/"]
 struct Assets;
 
 pub(super) fn routes() -> Router {
@@ -24,7 +24,7 @@ pub(super) fn routes() -> Router {
 }
 
 async fn index() -> Html<&'static str> {
-    Html(include_str!("../../webui-new/dist/index.html"))
+    Html(include_str!("../../console/dist/index.html"))
 }
 
 async fn asset(Path(name): Path<String>) -> Response {

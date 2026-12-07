@@ -53,13 +53,13 @@ jobs:
       - name: Build and check the OpenLynx console
         run: |
           make openlynx-console
-          pnpm -C webui-new exec eslint src/main.tsx src/console vite.config.ts
+          pnpm -C console exec eslint src/main.tsx src/console vite.config.ts
 
       - name: Share the embedded console with Rust tests
         uses: actions/upload-artifact@v4
         with:
           name: openlynx-console-assets
-          path: webui-new/dist/
+          path: console/dist/
           retention-days: 1
 
       - name: Rust fmt check
@@ -223,7 +223,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: openlynx-console-assets
-          path: webui-new/dist
+          path: console/dist
 
       - name: Run unit tests
         run: cargo test --workspace --exclude nyro-desktop --exclude nyro-server
