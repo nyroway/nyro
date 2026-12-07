@@ -29,7 +29,7 @@ case "$(uname -s)" in
     *) fail "Use install.sh on Linux or macOS, or install.ps1 on Windows." ;;
 esac
 
-base=https://github.com/nyroway/nyro/releases
+base=https://github.com/lemconn/openlynx/releases
 if [ -n "${VERSION:-}" ]; then
     tag=v${VERSION#v}
     expr "$tag" : 'v[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$' >/dev/null ||

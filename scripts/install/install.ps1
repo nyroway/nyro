@@ -13,7 +13,7 @@
         default { throw "Unsupported Windows architecture: $architecture" }
     }
 
-    $base = 'https://github.com/nyroway/nyro/releases'
+    $base = 'https://github.com/lemconn/openlynx/releases'
     if ($env:VERSION) {
         if ($env:VERSION -cnotmatch '\Av?([0-9]+\.[0-9]+\.[0-9]+)\z') {
             throw 'VERSION must be X.Y.Z or vX.Y.Z'
