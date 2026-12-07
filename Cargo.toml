@@ -66,7 +66,7 @@ members = [
 version = "1.8.3"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/nyroway/nyro"
+repository = "https://github.com/lemconn/openlynx"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }

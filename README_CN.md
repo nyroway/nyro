@@ -34,7 +34,7 @@ mcps:
 
 ## 安装
 
-OpenLynx 为 macOS、Linux 和 Windows 提供内嵌控制台的独立二进制。选择以 `openlynx-` 开头、与系统和架构匹配的文件，按同版本发布的 SHA-256 校验和验证下载。[发布下载页](https://github.com/nyroway/nyro/releases)
+OpenLynx 为 macOS、Linux 和 Windows 提供内嵌控制台的独立二进制。选择以 `openlynx-` 开头、与系统和架构匹配的文件，按同版本发布的 SHA-256 校验和验证下载。[发布下载页](https://github.com/lemconn/openlynx/releases)
 
 首个 OpenLynx 版本发布后，可使用当前系统的安装脚本下载并校验二进制，安装到当前用户目录。指定 `VERSION=vX.Y.Z` 可选择版本。[Linux 和 macOS 脚本](scripts/install/install.sh) · [Windows 脚本](scripts/install/install.ps1)
 

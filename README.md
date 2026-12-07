@@ -34,7 +34,7 @@ Start with `openlynx --config gateway.yaml`. Point an LLM client at `http://127.
 
 ## Installation
 
-OpenLynx releases contain standalone macOS, Linux and Windows binaries with the console embedded. Select an asset beginning with `openlynx-` for your system and verify its SHA-256 checksum. [Release downloads](https://github.com/nyroway/nyro/releases)
+OpenLynx releases contain standalone macOS, Linux and Windows binaries with the console embedded. Select an asset beginning with `openlynx-` for your system and verify its SHA-256 checksum. [Release downloads](https://github.com/lemconn/openlynx/releases)
 
 After the first OpenLynx release, install a verified binary for your user account with the installer for your platform. Set `VERSION=vX.Y.Z` to select a specific release. [Linux and macOS installer](scripts/install/install.sh) · [Windows installer](scripts/install/install.ps1)
 
