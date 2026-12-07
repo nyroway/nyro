@@ -11,6 +11,6 @@ The release contains one binary per target with the same embedded console. GitHu
 
 ## Publish a new tag
 
-Create `vX.Y.Z` on the merged release commit. The tag event checks the console version and each binary’s `--version` against the tag. The workflow tests the published-format Linux binary, generates and rechecks the checksum manifest, then creates a new GitHub Release with generated notes and verified assets. Prepare a fresh tag only after resolving any version mismatch. The historical Nyro changelogs and GitHub Releases are publication records.
+Create `vX.Y.Z` on the merged release commit. The tag event checks the console version and each binary’s `--version` against the tag. The workflow tests the packaged Linux x86-64 GNU and musl binaries, generates and rechecks the checksum manifest, then creates a new GitHub Release with generated notes and verified assets. GitHub marks this release as Latest, which the installers follow when no version is specified. The historical Nyro changelogs and GitHub Releases are publication records.
 
 To inspect an individual download, verify its entry in `SHA256SUMS.txt` and run `openlynx --version`. On Unix, mark the downloaded binary executable before running it. For a full local acceptance run, set `OPENLYNX_BINARY` to that file’s absolute path and run `make smoke`. [Release workflow](../.github/workflows/release.yml)

@@ -3,6 +3,7 @@ target/
 
 # Retired application work directories with local artifacts
 /webui/
+/webui-new/
 /src-tauri/
 
 # Embedded console
