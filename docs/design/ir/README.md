@@ -1,122 +1,33 @@
-# Nyro IR 设计文档
+# OpenLynx 的 LLM 协议边界
 
-> 状态：旧实现的设计记录，非本次 Rust 重构的目标规范（2026-09-07）。
->
-> 本目录记录旧架构下 `AiRequest` / `AiResponse` 等 Internal Representation（IR）的设计决策与实现背景，代码位于 `crates/nyro-core/src/protocol/ir/`。新目标采用 `nyro_llm::Request` / `nyro_llm::Response` 入口枚举及 Chat / Embedding 配对类型，IR 保留在 `nyro-llm` 内；以 [Rust 目标架构](../architecture.md)（设计定稿，分阶段实施中）为权威依据。本文及目标文档均不表示代码已完成迁移。
->
-> 以下正文及目录中的历史决策保留原有语境，不作为本次重构目标的权威依据。
+`openlynx-protocol` 定义线协议类型和有界 SSE 帧解析。`openlynx-llm` 定义按工作负载配对的 `Request`、`Response` 和有序的聊天流事件。运行时依据配置中声明的端点处理原生聊天请求或跨协议转换。[IR 类型](../../../crates/openlynx-llm/src/ir/mod.rs) · [协议帧回归](../../../crates/openlynx-protocol/tests/framing.rs)
 
----
+## 客户端入口与上游
 
-## 目录结构
+| 客户端 API | 支持范围 |
+|---|---|
+| `POST /v1/chat/completions` | OpenAI Chat Completions，JSON 和 SSE |
+| `POST /v1/responses` | 无状态 OpenAI Responses，客户端随请求提供历史，支持 JSON 和 SSE |
+| `POST /v1/messages` | Anthropic Messages，JSON 和 SSE |
+| `POST /v1beta/models/{model}:generateContent`、`:streamGenerateContent` | Gemini 单候选生成，可用流式 SSE。同时接受 `/v1/models/` 前缀 |
+| `POST /v1/embeddings` | OpenAI 兼容向量接口，使用声明了 embeddings 端点的模型 |
+| `GET /v1/models` | 使用客户端身份列出可调用的公共模型 |
 
-| 文件 | 用途 |
-|------|------|
-| [FIELD_HOMING.md](./FIELD_HOMING.md) | **字段归属决策表**。4 协议（OpenAI Chat / OpenAI Responses / Anthropic / Google）所有请求字段的归属仲裁：IR 核心、ProtocolExt、VendorBag 还是 DROP。PR-1 编码前的权威参考。 |
-| [CHANGELOG.md](./CHANGELOG.md) | **IR 演进日志**。每个 PR 合并后追加，记录新增/变更/删除的字段和类型。 |
-| [README.md](./README.md) | 本文件。导航与设计概览。 |
+个人配置令每个模型直连一个目标。厂商可声明多个协议端点，运行时从相应工作负载中优先选择匹配客户端协议的端点。模型名及上游认证由配置决定，客户端密钥只用于访问网关。[入口解析](../../../crates/openlynx-llm/src/runtime/endpoint.rs) · [真实 YAML 路由测试](../../../tests/openlynx_yaml.rs)
 
----
+## 原生聊天与类型化转换
 
-## IR 架构概览
+客户端和选定上游协议匹配时，原生路径可保留已验证 JSON 对象和 SSE 事件的厂商扩展。网关仍校验模型、流控制、响应结构与协议终态，重新构建上游请求头。Responses 要求无状态，拒绝托管会话、后台处理和持久化请求。Gemini 要求单候选，原生响应保留上游的 `modelVersion`。[OpenAI Chat](../../../crates/openlynx-llm/tests/native_runtime.rs) · [Responses](../../../crates/openlynx-llm/tests/native_responses_runtime.rs) · [Anthropic](../../../crates/openlynx-llm/tests/native_anthropic_runtime.rs) · [Gemini](../../../crates/openlynx-llm/tests/native_gemini_runtime.rs)
 
-```
-AiRequest
-├── model: String
-├── messages: Vec<Message>          ← 统一消息列表，含多模态 ContentBlock
-├── system: Option<SystemContent>   ← 系统提示（string 或 ContentBlock[]）
-├── tools: Vec<ToolSpec>            ← 用户自定义工具（ProtocolExt 存 server tools）
-├── tool_config: ToolConfig         ← choice / parallel / disable_parallel
-├── generation: GenerationConfig    ← temperature / top_p / max_tokens / stop / ...
-├── reasoning: Option<ReasoningConfig> ← effort / budget_tokens / display（ANT+OAI）
-├── response_format: Option<ResponseFormat> ← text / json_object / json_schema
-├── safety_settings: Option<Vec<SafetySetting>> ← Google safetySettings
-├── stream: bool
-├── ext: Option<Arc<dyn ProtocolExt>> ← 协议域强类型扩展（见下方）
-└── vendor: VendorExtensions        ← 三段透传袋（ingress / egress / passthrough_safe）
+跨协议时，来源解码器先将请求转成类型化表示，目标编码器检查是否能表达相同语义。无法表示的请求会被拒绝。已开始返回的流遇到非法、超限或截断帧时会结束交付并记录错误。以下测试覆盖了成功转换和显式拒绝的情况。
 
-AiResponse
-├── id: Option<String>
-├── model: Option<String>
-├── content: Vec<ContentBlock>      ← 输出内容（含工具调用）
-├── stop_reason: Option<StopReason>
-├── usage: Option<TokenUsage>
-├── error: Option<AiError>          ← 非 2xx 或 content_filter 时填充
-└── vendor: VendorExtensions
-```
+| 语义 | 边界与验证 |
+|---|---|
+| 聊天与工具 | 保留文本、工具定义、调用 ID、结果和流式参数。并行调用的历史须有完整结果批次。[协议矩阵](../../../crates/openlynx-llm/tests/protocol_matrix.rs) · [Responses 组合](../../../crates/openlynx-llm/tests/responses_runtime.rs) |
+| 事件顺序 | 目标协议必须能表示文本、推理和工具块的相对顺序。互相覆盖的块位置及不完整的流式结构会被拒绝。[有序 IR 测试](../../../crates/openlynx-llm/tests/ordered_ir_codec.rs) |
+| 函数 Schema | 保留 JSON Schema 约束及引用。Gemini 方言只接受可表达的映射，承诺严格校验的工具需有相同能力的目标。[Schema 测试](../../../crates/openlynx-llm/tests/tool_schema_codec.rs) |
+| 推理和签名 | 两种 OpenAI API 可映射兼容的 reasoning effort。签名、加密历史和厂商专属推理块保留各自的协议语义。普通文本中的 `<think>` 标签按文本处理。[推理边界测试](../../../crates/openlynx-llm/tests/reasoning_boundary_codec.rs) |
+| 图片 | 行内图片保留 MIME 类型和顺序。远程 URL、detail 和工具结果内的图片受来源、角色和目标协议约束。[用户图片](../../../crates/openlynx-llm/tests/image_codec.rs) · [工具结果图片](../../../crates/openlynx-llm/tests/tool_image_boundary_codec.rs) |
+| 缓存 | 读写计数按协议校验，目标须能表达缓存断点的位置及语义。[缓存用量](../../../crates/openlynx-llm/tests/cache_usage_codec.rs) · [缓存断点](../../../crates/openlynx-llm/tests/cache_breakpoint_codec.rs) |
 
-### 协议域 Ext 类型
-
-| Ext 类型 | 协议 | 关键字段 |
-|---------|------|---------|
-| `OpenAIChatExt` | OAI Chat | `audio`, `logit_bias`, `logprobs`, `top_logprobs`, `modalities`, `n`, `prediction`, `prompt_cache_retention`, `stream_options`, `verbosity`, `web_search_options` |
-| `OpenAIResponsesExt` | OAI Responses | `background`, `context_management`, `conversation`, `include`, `previous_response_id`, `prompt`, `prompt_cache_retention`, `stream_options`, `top_logprobs`, `truncation`, `tool_choice_ext` |
-| `AnthropicExt` | Anthropic | `top_k`, `container`, `inference_geo`, `output_config`, `service_tier`, `server_tools` |
-| `GoogleExt` | Google GenAI | `top_k`, `candidate_count`, `response_logprobs`, `logprobs`, `response_mime_type`, `response_json_schema`, `tool_config`, `cached_content`, `response_modalities`, `thinking_config`, `image_config` |
-
-### ContentBlock 变体（统一内容枚举）
-
-```
-ContentBlock
-├── Text { text, cache_control? }
-├── Image { source, cache_control? }
-├── Audio { source }
-├── File { source, detail? }
-├── Document { source, title?, context?, citations? }
-├── SearchResult { content, source, title, cache_control? }
-├── ToolUse { id, name, input, cache_control? }
-├── ToolResult { tool_use_id, content, is_error?, cache_control? }
-├── Thinking { thinking, signature }
-├── RedactedThinking { data }
-├── ServerToolUse { id, name, input, server_type, cache_control? }
-├── ServerToolResult { tool_use_id, content, server_type, cache_control? }
-├── Citation { source, location, cited_text }
-├── ContainerUpload { file_id, cache_control? }
-├── ExecutableCode { code, language, id? }
-├── CodeExecutionResult { return_code, stdout, stderr, id? }
-└── Refusal { refusal }
-```
-
-### AiError / AiErrorKind
-
-```
-AiError {
-    kind: AiErrorKind,
-    message: String,
-    status_code: Option<u16>,
-    raw: Option<serde_json::Value>,   // 原始 vendor 错误体
-}
-
-AiErrorKind::is_retryable() → bool
-  retryable:   RateLimitError, ServerError, ServiceUnavailable, Timeout,
-               ModelNotAvailable, UnexpectedEof, StreamMidError (视 kind)
-  not-retryable: AuthenticationError, AuthorizationError, NotFoundError,
-                 InvalidRequest, ContentFiltered, ContextLengthExceeded
-```
-
----
-
-## 迁移路线
-
-| PR | 内容 | 状态 |
-|----|------|------|
-| PR-0 | 设计文档（本目录） | ✅ done |
-| PR-1 | IR 类型重塑：新增 `AiError/Kind`、`CacheControl/CacheTtl`、`SchemaObject`；扩展 `ContentBlock` 变体；`AiStreamDelta` 加错误变体 | pending |
-| PR-2 | Codec Decoder 全切到 `AiRequest`；提取 4 协议 Ext；dispatcher 入口移除旧 IR 转换 | pending |
-| PR-3 | Codec Encoder + Formatter 切换；实现 `cache_inject`、`error_normalize`、协议契约 | pending |
-| PR-4 | Codec Parser + Stream Parser 切换；覆盖 OAI Responses 53 事件；流式中途错误检测 | pending |
-| PR-5 | Dispatcher / Provider Adapter / Cache 全切到新 IR；重试逻辑改用 `AiErrorKind::is_retryable` | pending |
-| PR-6 | 删除 `InternalRequest/InternalResponse` + `compat.rs`；nyro-tools 同步切换 | pending |
-
----
-
-## 关键设计决策（摘要）
-
-详细决策见 [FIELD_HOMING.md § 11](./FIELD_HOMING.md#11-争议字段决策记录)。
-
-1. **Hybrid IR 架构**：IR 核心保持瘦身（只存跨协议语义等价字段），协议特有字段进 ProtocolExt，纯透传字段进 VendorBag。
-2. **`n` / `candidateCount` 不合并 IR**：响应结构差异大，合并对 Parser 无收益。
-3. **Thinking 三协议部分合并**：ANT `thinking` + OAI `reasoning` 合并为 `AiRequest.reasoning`；GGL `thinkingConfig` 保留在 `GoogleExt`。
-4. **`service_tier` 不合并 IR**：各协议枚举值不对齐，无跨协议语义。
-5. **server tools 归 ProtocolExt**：Anthropic server tools 和 OAI built-in tools 架构差异大，不进 `AiRequest.tools`。
-6. **ContentBlock::Document 与 File 分开**：Anthropic `DocumentBlockParam` 有 `context`/`citations` 语义，与 `File` 不同。
+早期 IR 设计的版本记录保存在[历史变更日志](CHANGELOG.md)。

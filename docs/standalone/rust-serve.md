@@ -1,4 +1,4 @@
-# Rust gateway and control plane
+# OpenLynx gateway guide
 
 [中文](rust-serve_CN.md)
 
@@ -177,72 +177,8 @@ mcps:
 
 Point your MCP client at `http://127.0.0.1:19530/mcp/docs` and send the gateway client key in `Authorization: Bearer <key>`. The upstream Streamable HTTP `url` consists of an HTTP(S) scheme, host, optional port and path. Set `api_key` when the upstream requires a Bearer token, or omit it for an upstream that accepts unauthenticated requests. Each service requires a nonempty list of exact tool names. `tools/list` shows only those tools, and a `tools/call` outside the list returns HTTP 403. The gateway supports the stateless protocol revision `2026-07-28`. [MCP protocol and transport](rust-mcp.md)
 
-## Resource-based deployments
+## Listener and capacity
 
-| Command | Configuration source | Role |
-|---|---|---|
-| `openlynx proxy --config resources.yaml` | File, read once | Data plane |
-| `openlynx serve --database control.db --admin-token-file admin.token` | Dedicated SQLite | Control plane |
-| `openlynx serve --database control.db --admin-token-file admin.token --enable-proxy` | Dedicated SQLite + memory sync | Control and data plane |
-| `openlynx proxy --server https://control.example.com --sync-token-file sync.token --node-id edge-1` | HTTP full snapshots | Remote data plane |
+All startup modes default to `127.0.0.1:19530`. Set `--listen HOST:PORT` or `OPENLYNX_LISTEN` to change it. `--concurrency N` or `OPENLYNX_CONCURRENCY` sets the shared limit on in-flight gateway requests (default 64). Responses hold their slot through streaming. `OPENLYNX_DATABASE` selects a SQLite path in the same way as `--database PATH`.
 
-Supplying `--admin-token-file` with `--database` or `--postgres-url-file` selects the resource control plane. It opens a proxy listener when `--enable-proxy` / `NYRO_ENABLE_PROXY=true` is supplied. A new database starts with empty valid resources and needs no seed file or explicit publish step. Use a dedicated database for this deployment. The control plane rejects personal SQLite databases, old draft/snapshot databases and the old resource file format. Released desktop and server applications use their own stores.
-
-## Startup
-
-Create an admin token file containing 16–1024 visible ASCII characters. New SQLite files use Unix mode `0600`; existing files with group/other permissions are refused. Protect the directory and backups: upstream and consumer secrets are stored in plaintext JSON.
-
-```sh
-openlynx serve --database ./control.db --admin-token-file ./admin.token --enable-proxy
-```
-
-For PostgreSQL, replace `--database` with `--postgres-url-file /run/secrets/control-postgres-url`. The file contains a PostgreSQL URL for a dedicated UTF-8 database. TLS defaults to certificate/hostname verification; disabling TLS is limited to loopback fixtures. One control process owns the database connection; pooling/reconnection is not performed. See [schema](../database/schema.md).
-
-Startup environment equivalents: `NYRO_DATABASE`, `NYRO_POSTGRES_URL_FILE`, `NYRO_ADMIN_TOKEN_FILE`, `NYRO_ADMIN_LISTEN`, `NYRO_ENABLE_PROXY`, `NYRO_SYNC_LISTEN`, `NYRO_SYNC_TOKEN_FILE`, `NYRO_LISTEN`, `NYRO_CONCURRENCY`.
-
-## Resource API
-
-The admin listener defaults to `127.0.0.1:19531` and must use loopback. Use `Authorization: Bearer <admin-token>`. This token is separate from consumer and synchronization credentials.
-
-| Method and path | Action |
-|---|---|
-| `GET /v1/resources` | Read all resources with secrets redacted |
-| `GET /v1/resources/{kind}` | List one collection |
-| `POST /v1/resources/{kind}` | Create a resource |
-| `GET /v1/resources/{kind}/{id}` | Read a resource |
-| `PUT /v1/resources/{kind}/{id}` | Replace or rename a resource |
-| `DELETE /v1/resources/{kind}/{id}` | Delete a resource |
-| `GET /v1/nodes/{node-id}` | Read last sent, applied, or rejected sync status |
-
-`kind` is `upstreams`, `models`, `mcps`, or `consumers`. POST/PUT require `Content-Type: application/json` and one complete resource object using the same fields as [YAML resources](rust-proxy.md). A PUT containing a different `id` renames the resource and updates grants/references without changing its UID. Deleting a referenced upstream fails; deleting a model/MCP removes its grants. Renaming MCP changes its `/mcp/{id}` entry.
-
-GET removes `secret` and exposes `has_secret: true`. PUT may omit a secret to retain the corresponding existing target/credential secret; supplying a secret rotates it. New credentials require a secret. Removing credentials or setting target `auth: null` explicitly removes that authentication. Egress proxy URLs are also hidden as `has_proxy_url: true`, since they can contain passwords. In a supplied `egress` object, omitting `proxy_url` retains its existing value, supplying a URL replaces it, and `proxy_url: null` clears it. Omitted collections on a replaced resource use their declared defaults. Environment substitution applies to startup YAML only; API and database resources contain resolved values.
-
-A successful mutation validates the complete candidate, commits a transaction, then distributes a full snapshot. There is no draft, global revision editing workflow, or publish endpoint. An accepted write continues even if the caller disconnects. A storage failure can disable writes until restart; if commit outcome is uncertain, reopen and inspect durable state before retrying.
-
-Saved configuration and active configuration are distinct: a save response does not mean every data plane has activated it. Inspect node feedback and data-plane `/readyz`. Rejected candidates preserve the previous generation and in-flight requests.
-
-## HTTP and memory synchronization
-
-Embedded proxy mode transfers typed snapshots over memory using the same application/acknowledgment loop as remote HTTP. It does not expose a network sync endpoint by default.
-
-For remote nodes, configure a dedicated loopback listener and a distinct token:
-
-```sh
-openlynx serve --database ./control.db --admin-token-file ./admin.token \
-  --sync-listen 127.0.0.1:19532 --sync-token-file ./sync.token
-```
-
-Expose **only port 19532 through an HTTPS reverse proxy**, with a timeout longer than 35 seconds. The built-in listener does not terminate TLS and refuses non-loopback bind addresses. Keep port 19531 local; the sync token never grants admin access. Protect responses from caching or logging bodies.
-
-Remote nodes POST `/v1/config/sync`. Each control-process epoch starts a new revision sequence. Content fingerprints suppress duplicate runtime rebuilds. Long polling returns complete snapshots; clients distinguish receipt from successful activation, reconnect with full fetches, back off transient failures, and avoid repeatedly rebuilding a rejected version. The control plane currently supports one owner; no service discovery, distributed counters, gRPC, incremental sync, or offline snapshot cache is required.
-
-## Local verification
-
-Build once with `make openlynx` (Rust, Node.js 22.13+ and pnpm 11). On systems without Make, run `pnpm -C console install --frozen-lockfile`, `pnpm -C console build`, then `cargo build --locked -p nyro --bin openlynx`. Rebuild the frontend after UI edits and then rebuild the binary. The binary embeds the resulting files. Run `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro`. Run `python3 tests/openlynx_sqlite_smoke.py` for personal SQLite startup, resource edits, credential handling, in-flight requests and restart. Run `python3 tests/openlynx_yaml_smoke.py` for YAML and quick mode, and `python3 tests/rust_resource_smoke.py` for resource-file, remote HTTP and embedded memory deployments.
-
-On Unix, run `python3 tests/openlynx_console_cli.py` to exercise offline password recovery through a terminal with hidden input.
-
-For browser acceptance, install Python Playwright and Chromium with `python3 -m pip install playwright` and `python3 -m playwright install chromium`, then run `python3 tests/openlynx_console_smoke.py`. The test starts a temporary database and a loopback upstream.
-
-PostgreSQL integration requires an empty disposable database, supplied through `NYRO_TEST_CONTROL_POSTGRES_URL`: run `cargo test -p nyro-control --test resources postgres_resources -- --ignored`. The test leaves its resources in that database. It is not run without an explicit database setting.
+[Build and test the gateway](../testing/README.md) · [Database schema](../database/schema.md)
