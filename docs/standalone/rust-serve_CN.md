@@ -241,7 +241,7 @@ openlynx serve --database ./control.db --admin-token-file ./admin.token \
 
 ## 本地验证
 
-使用 Rust、Node.js 22.13+ 和 pnpm 11 运行 `make openlynx`。没有 Make 时依次运行 `pnpm -C webui-new install --frozen-lockfile`、`pnpm -C webui-new build` 和 `cargo build --locked -p nyro --bin openlynx`。修改前端后先构建页面，再构建二进制。运行时页面已内嵌到二进制中。运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
+使用 Rust、Node.js 22.13+ 和 pnpm 11 运行 `make openlynx`。没有 Make 时依次运行 `pnpm -C console install --frozen-lockfile`、`pnpm -C console build` 和 `cargo build --locked -p nyro --bin openlynx`。修改前端后先构建页面，再构建二进制。运行时页面已内嵌到二进制中。运行 `cargo test -p nyro-config -p nyro-control -p nyro-sync -p nyro` 后，用 `python3 tests/openlynx_sqlite_smoke.py` 验证个人 SQLite 启动、资源变更、凭证、在途请求和重启行为。使用 `python3 tests/openlynx_yaml_smoke.py` 验证 YAML 和快速模式，使用 `python3 tests/rust_resource_smoke.py` 验证资源文件、远程 HTTP 和内嵌 memory 部署。
 
 在 Unix 系统上，运行 `python3 tests/openlynx_console_cli.py`，可通过伪终端验证密码输入不回显及停服恢复流程。
 
