@@ -1,8 +1,8 @@
 use super::*;
 use crate::bootstrap::Application;
 use axum::{Router, body::to_bytes, routing::get};
-use nyro_control::personal::resources::Kind;
-use nyro_kernel::Host;
+use openlynx_control::personal::resources::Kind;
+use openlynx_kernel::Host;
 use serde_json::{Value, json};
 use std::path::Path;
 use tokio::{net::TcpListener, sync::Notify};

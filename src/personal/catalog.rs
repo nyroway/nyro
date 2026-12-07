@@ -7,9 +7,9 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use nyro_config::gateway::accepts_catalog_model;
-use nyro_control::personal::MAX_CATALOG_BYTES;
-use nyro_provider::catalog::{Catalog, MAX_CACHE_BYTES};
+use openlynx_config::gateway::accepts_catalog_model;
+use openlynx_control::personal::MAX_CATALOG_BYTES;
+use openlynx_provider::catalog::{Catalog, MAX_CACHE_BYTES};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 

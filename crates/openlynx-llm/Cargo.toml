@@ -1,0 +1,30 @@
+[package]
+name = "openlynx-llm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+openlynx-balance = { path = "../openlynx-balance" }
+openlynx-authz = { path = "../openlynx-authz" }
+openlynx-protocol = { path = "../openlynx-protocol" }
+openlynx-authn = { path = "../openlynx-authn" }
+openlynx-limit = { path = "../openlynx-limit" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
+axum.workspace = true
+reqwest.workspace = true
+url = "2"
+percent-encoding = "2"
+tracing.workspace = true
+futures = "0.3"
+bytes = "1"
+base64 = "0.22"
+rand = "0.8"
+
+[dev-dependencies]
+tracing-subscriber.workspace = true

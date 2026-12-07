@@ -1288,7 +1288,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro"
+name = "once_cell"
+version = "1.21.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "once_cell_polyfill"
+version = "1.70.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "openlynx"
 version = "1.8.3"
 dependencies = [
  "anyhow",
@@ -1297,14 +1309,14 @@ dependencies = [
  "clap",
  "futures",
  "http-body",
- "nyro-authn",
- "nyro-config",
- "nyro-control",
- "nyro-kernel",
- "nyro-limit",
- "nyro-llm",
- "nyro-mcp",
- "nyro-provider",
+ "openlynx-authn",
+ "openlynx-config",
+ "openlynx-control",
+ "openlynx-kernel",
+ "openlynx-limit",
+ "openlynx-llm",
+ "openlynx-mcp",
+ "openlynx-provider",
  "rand 0.8.6",
  "reqwest 0.12.28",
  "rpassword",
@@ -1321,7 +1333,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-authn"
+name = "openlynx-authn"
 version = "1.8.3"
 dependencies = [
  "http",
@@ -1332,16 +1344,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-authz"
+name = "openlynx-authz"
 version = "1.8.3"
 dependencies = [
- "nyro-authn",
+ "openlynx-authn",
  "serde",
  "thiserror",
 ]
 
 [[package]]
-name = "nyro-balance"
+name = "openlynx-balance"
 version = "1.8.3"
 dependencies = [
  "rand 0.8.6",
@@ -1349,14 +1361,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-config"
+name = "openlynx-config"
 version = "1.8.3"
 dependencies = [
  "anyhow",
- "nyro-authn",
- "nyro-llm",
- "nyro-mcp",
- "nyro-provider",
+ "openlynx-authn",
+ "openlynx-llm",
+ "openlynx-mcp",
+ "openlynx-provider",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -1365,11 +1377,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-control"
+name = "openlynx-control"
 version = "1.8.3"
 dependencies = [
  "argon2",
- "nyro-config",
+ "openlynx-config",
  "rustix",
  "serde",
  "serde_json",
@@ -1381,7 +1393,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-kernel"
+name = "openlynx-kernel"
 version = "1.8.3"
 dependencies = [
  "async-trait",
@@ -1390,7 +1402,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-limit"
+name = "openlynx-limit"
 version = "1.8.3"
 dependencies = [
  "thiserror",
@@ -1398,18 +1410,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-llm"
+name = "openlynx-llm"
 version = "1.8.3"
 dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
  "futures",
- "nyro-authn",
- "nyro-authz",
- "nyro-balance",
- "nyro-limit",
- "nyro-protocol",
+ "openlynx-authn",
+ "openlynx-authz",
+ "openlynx-balance",
+ "openlynx-limit",
+ "openlynx-protocol",
  "percent-encoding",
  "rand 0.8.6",
  "reqwest 0.12.28",
@@ -1424,7 +1436,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-mcp"
+name = "openlynx-mcp"
 version = "1.8.3"
 dependencies = [
  "axum",
@@ -1432,10 +1444,10 @@ dependencies = [
  "bytes",
  "futures",
  "http-body",
- "nyro-authn",
- "nyro-authz",
- "nyro-balance",
- "nyro-limit",
+ "openlynx-authn",
+ "openlynx-authz",
+ "openlynx-balance",
+ "openlynx-limit",
  "rand 0.8.6",
  "reqwest 0.13.4",
  "rmcp",
@@ -1451,7 +1463,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-protocol"
+name = "openlynx-protocol"
 version = "1.8.3"
 dependencies = [
  "serde",
@@ -1459,25 +1471,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "nyro-provider"
+name = "openlynx-provider"
 version = "1.8.3"
 dependencies = [
  "anyhow",
  "serde",
  "serde_json",
 ]
-
-[[package]]
-name = "once_cell"
-version = "1.21.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-
-[[package]]
-name = "once_cell_polyfill"
-version = "1.70.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "openssl-probe"

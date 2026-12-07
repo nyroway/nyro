@@ -35,7 +35,7 @@ def main():
         profile.mkdir()
         key_file = profile / ".openlynx" / "client.key"
         endpoint = f"http://127.0.0.1:{upstream.server_port}/v1/chat/completions"
-        env = {k: v for k, v in os.environ.items() if not k.startswith("NYRO_")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("OPENLYNX_")}
         env.update(HOME=str(profile), USERPROFILE=str(profile), OPENLYNX_API_KEY="upstream-test-secret",
                    OPENLYNX_SMOKE_UPSTREAM_KEY="upstream-test-secret", OPENLYNX_SMOKE_CLIENT_KEY="client-test-secret")
         default_key = None
@@ -69,7 +69,7 @@ def main():
                     request(listen, "GET", "/v1/models", key=key, expect=401)
                     request(listen, "POST", "/v1/chat/completions", body, key=key, expect=401)
                 models = request(listen, "GET", "/v1/models", key=client)
-                assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "Nyro")]
+                assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "OpenLynx")]
                 if "--config" in args:
                     config.write_text("invalid YAML after startup: [")
                 response = request(listen, "POST", "/v1/chat/completions", body, key=client)
@@ -88,7 +88,7 @@ def main():
                          env={**env, variable: "catalog-test-key"}) as child:
                 wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
                 models = request(listen, "GET", "/v1/models", key=default_key)
-                assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "Nyro")]
+                assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "OpenLynx")]
         assert not (profile / ".openlynx" / "openlynx.db").exists()
     print("OpenLynx YAML and quick model gateway smoke passed")
 

@@ -10,8 +10,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use nyro_config::gateway::MAX_CONFIG_BYTES;
-use nyro_control::{
+use openlynx_config::gateway::MAX_CONFIG_BYTES;
+use openlynx_control::{
     Error,
     personal::{
         activity::{Log, LogKind, LogSummary, Settings},

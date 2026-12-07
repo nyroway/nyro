@@ -1,7 +1,7 @@
 use axum::body::{Body, Bytes};
 use futures::task::AtomicWaker;
 use http_body::{Body as HttpBody, Frame, SizeHint};
-use nyro_kernel::Lease;
+use openlynx_kernel::Lease;
 use std::{
     pin::Pin,
     sync::{Arc, Mutex},
@@ -162,7 +162,7 @@ mod tests {
     use async_trait::async_trait;
     use axum::body::{Body, Bytes, to_bytes};
     use http_body::Frame;
-    use nyro_kernel::{Candidate, Component, Context, Host, HostOptions, Lease, Lifecycle};
+    use openlynx_kernel::{Candidate, Component, Context, Host, HostOptions, Lease, Lifecycle};
     use std::{
         convert::Infallible,
         pin::Pin,

@@ -2,8 +2,8 @@
 use crate::{bootstrap, http, personal, shutdown_signal};
 use anyhow::Context;
 use clap::{ArgGroup, Args};
-use nyro_config::gateway::{Config, MAX_CONFIG_BYTES};
-use nyro_kernel::{Candidate, Host};
+use openlynx_config::gateway::{Config, MAX_CONFIG_BYTES};
+use openlynx_kernel::{Candidate, Host};
 use std::{
     io::Read,
     net::SocketAddr,
@@ -26,11 +26,11 @@ pub(crate) struct Options {
     #[arg(long, value_name = "URL", requires = "model", conflicts_with_all = ["config", "database"])]
     api_base: Option<String>,
     /// Personal SQLite path (defaults to ~/.openlynx/openlynx.db).
-    #[arg(long, env = "NYRO_DATABASE", value_name = "PATH")]
+    #[arg(long, env = "OPENLYNX_DATABASE", value_name = "PATH")]
     database: Option<PathBuf>,
-    #[arg(long, env = "NYRO_LISTEN", default_value = "127.0.0.1:19530")]
+    #[arg(long, env = "OPENLYNX_LISTEN", default_value = "127.0.0.1:19530")]
     listen: SocketAddr,
-    #[arg(long, env = "NYRO_CONCURRENCY", default_value_t = 64)]
+    #[arg(long, env = "OPENLYNX_CONCURRENCY", default_value_t = 64)]
     concurrency: usize,
 }
 
@@ -98,7 +98,7 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
         let console =
             personal::Console::open(&path, application, host.clone(), address.port()).await?;
         router = personal::mount(router, console.clone());
-        tracing::info!(target: "nyro::serve", database = %path.display(), "Personal SQLite gateway initialized");
+        tracing::info!(target: "openlynx::serve", database = %path.display(), "Personal SQLite gateway initialized");
         Some(console)
     };
 
@@ -112,7 +112,7 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown)
         .await
     });
-    tracing::info!(target: "nyro::serve", listen = %address, "Proxy listener started; /readyz reports active configuration");
+    tracing::info!(target: "openlynx::serve", listen = %address, "Proxy listener started; /readyz reports active configuration");
     let (signal, finished) = tokio::select! {
         signal = shutdown_signal() => (signal, None),
         result = &mut listener => (Ok(()), Some(result)),

@@ -1,7 +1,7 @@
 //! Translate finalized workload observations into personal request history.
 use super::database::Database;
 use axum::extract::Request;
-use nyro_control::personal::activity::{LogEntry, LogKind};
+use openlynx_control::personal::activity::{LogEntry, LogKind};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -14,11 +14,11 @@ impl Recorder {
     pub(crate) fn attach(self, request: &mut Request) {
         let db = self.0;
         if crate::gateway::is_mcp_path(request.uri().path()) {
-            let callback: nyro_mcp::observation::RequestObserver =
+            let callback: openlynx_mcp::observation::RequestObserver =
                 Arc::new(move |log| db.record(mcp_entry(log)));
             request.extensions_mut().insert(callback);
         } else {
-            let callback: nyro_llm::observation::RequestObserver =
+            let callback: openlynx_llm::observation::RequestObserver =
                 Arc::new(move |log| db.record(llm_entry(log)));
             request.extensions_mut().insert(callback);
         }
@@ -58,7 +58,7 @@ fn entry(kind: LogKind, duration_ms: u64, status: u16, outcome: &str) -> LogEntr
     }
 }
 
-fn llm_entry(log: nyro_llm::observation::RequestLog) -> LogEntry {
+fn llm_entry(log: openlynx_llm::observation::RequestLog) -> LogEntry {
     let mut row = entry(LogKind::Llm, log.duration_ms, log.status, log.outcome);
     row.model = log.model;
     row.protocol = Some(log.protocol.to_owned());
@@ -79,7 +79,7 @@ fn llm_entry(log: nyro_llm::observation::RequestLog) -> LogEntry {
     row
 }
 
-fn mcp_entry(log: nyro_mcp::observation::RequestLog) -> LogEntry {
+fn mcp_entry(log: openlynx_mcp::observation::RequestLog) -> LogEntry {
     LogEntry {
         service: log.service,
         method: log.method,
@@ -92,7 +92,7 @@ fn mcp_entry(log: nyro_mcp::observation::RequestLog) -> LogEntry {
 mod tests {
     use super::*;
     use axum::body::Body;
-    use nyro_control::personal::Store;
+    use openlynx_control::personal::Store;
 
     #[tokio::test]
     async fn open_requests_do_not_hold_log_capacity_or_delay_new_requests() {

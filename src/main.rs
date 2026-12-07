@@ -76,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
         }))
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "nyro=info".into()),
+                .unwrap_or_else(|_| "openlynx=info".into()),
         )
         .with(tracing_subscriber::fmt::layer())
         .init();

@@ -1,7 +1,7 @@
 //! Serialize personal SQLite operations in submission order on a dedicated runtime.
 use futures::{FutureExt, future::Shared};
-use nyro_config::gateway::StoredConfig;
-use nyro_control::{
+use openlynx_config::gateway::StoredConfig;
+use openlynx_control::{
     Error,
     personal::{
         Store,

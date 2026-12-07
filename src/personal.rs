@@ -11,15 +11,15 @@ pub(crate) use http::mount;
 pub(crate) use logs::Recorder;
 
 use crate::{bootstrap, client_key, gateway::GatewayRuntime};
-use nyro_config::gateway::StoredConfig;
-use nyro_control::{
+use openlynx_config::gateway::StoredConfig;
+use openlynx_control::{
     Error,
     personal::{
         Store,
         resources::{self, Kind},
     },
 };
-use nyro_kernel::{Candidate, Host};
+use openlynx_kernel::{Candidate, Host};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::Mutex;

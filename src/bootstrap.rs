@@ -1,7 +1,7 @@
 use crate::gateway::GatewayRuntime;
-use nyro_kernel::{Candidate, Context, Host};
-use nyro_limit::ConcurrencyLimit;
-use nyro_llm::{Runtime as LlmRuntime, runtime::SharedResources};
+use openlynx_kernel::{Candidate, Context, Host};
+use openlynx_limit::ConcurrencyLimit;
+use openlynx_llm::{Runtime as LlmRuntime, runtime::SharedResources};
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -20,7 +20,7 @@ impl Application {
     }
     pub(crate) fn runtime(
         &self,
-        compiled: nyro_config::gateway::Compiled,
+        compiled: openlynx_config::gateway::Compiled,
     ) -> anyhow::Result<GatewayRuntime> {
         let keys = Arc::new(compiled.keys);
         Ok(GatewayRuntime {
@@ -32,7 +32,7 @@ impl Application {
                 self.llm.clone(),
                 compiled.llm_policies,
             )?,
-            mcp: nyro_mcp::Runtime::new(compiled.mcp, keys, self.concurrency.clone())?,
+            mcp: openlynx_mcp::Runtime::new(compiled.mcp, keys, self.concurrency.clone())?,
         })
     }
 }

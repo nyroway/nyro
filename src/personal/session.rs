@@ -9,8 +9,8 @@ use axum::{
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use nyro_authn::key_digest;
-use nyro_control::{Error, personal::password::ConsolePassword};
+use openlynx_authn::key_digest;
+use openlynx_control::{Error, personal::password::ConsolePassword};
 use rand::{
     distributions::{Alphanumeric, DistString},
     rngs::OsRng,

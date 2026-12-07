@@ -7,8 +7,8 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct GatewayRuntime {
-    pub(crate) llm: nyro_llm::Runtime,
-    pub(crate) mcp: nyro_mcp::Runtime,
+    pub(crate) llm: openlynx_llm::Runtime,
+    pub(crate) mcp: openlynx_mcp::Runtime,
 }
 pub(crate) fn is_mcp_path(path: &str) -> bool {
     path == "/mcp" || path.starts_with("/mcp/")
