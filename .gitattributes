@@ -1,0 +1,2 @@
+# SSE frames, including the final frame, end with a blank line.
+tests/fixtures/protocol-matrix/*.sse text eol=lf whitespace=-blank-at-eof

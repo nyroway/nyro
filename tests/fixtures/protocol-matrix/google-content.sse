@@ -1,0 +1,4 @@
+data: {"responseId":"answer","modelVersion":"fixture","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"OpenLynx replay"}]}}]}
+
+data: {"responseId":"answer","modelVersion":"fixture","candidates":[{"index":0,"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}
+

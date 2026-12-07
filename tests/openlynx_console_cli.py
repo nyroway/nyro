@@ -1,4 +1,4 @@
-"""Offline console password acceptance; run after `cargo build -p nyro --bin openlynx`."""
+"""Exercise offline console password recovery through a Unix pseudo-terminal."""
 
 import errno
 import os
@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from openlynx_smoke import BINARY
 
 if os.name == "posix":
     import pty
@@ -126,7 +128,7 @@ def main():
     if os.name != "posix":
         print("openlynx console CLI pseudo-TTY test skipped outside Unix")
         return
-    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else "target/debug/openlynx").resolve())
+    binary = str(Path(sys.argv[1] if len(sys.argv) > 1 else BINARY).resolve())
     with tempfile.TemporaryDirectory(prefix="openlynx-console-cli-") as directory:
         root = Path(directory)
         environment = {**os.environ, "HOME": str(root)}
