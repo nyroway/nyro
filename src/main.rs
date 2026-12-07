@@ -1,7 +1,6 @@
 mod bootstrap;
 mod client_key;
 mod console;
-mod control;
 mod gateway;
 mod http;
 mod personal;
@@ -13,7 +12,7 @@ use std::ffi::OsString;
 #[derive(Parser)]
 #[command(
     name = env!("CARGO_BIN_NAME"), version, about,
-    override_usage = "openlynx [serve] [OPTIONS]\n       openlynx proxy [OPTIONS]\n       openlynx console [COMMAND]",
+    override_usage = "openlynx [serve] [OPTIONS]\n       openlynx console [COMMAND]",
     after_help = "Run 'openlynx' to start the personal SQLite gateway. See 'openlynx serve --help' for database, YAML and single-model options."
 )]
 struct Cli {
@@ -61,8 +60,6 @@ impl Cli {
 enum Command {
     /// Start the personal SQLite gateway, serve a YAML file or serve one model.
     Serve(serve::Options),
-    /// Run the data plane from a startup file or a remote control plane.
-    Proxy(serve::ProxyOptions),
     /// Run offline maintenance for the personal console.
     Console(console::Options),
 }
@@ -85,7 +82,6 @@ async fn main() -> anyhow::Result<()> {
         .init();
     match cli.command {
         Command::Serve(options) => serve::run(options).await,
-        Command::Proxy(options) => serve::proxy(options).await,
         Command::Console(options) => console::run(options).await,
     }
 }

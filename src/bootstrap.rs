@@ -6,37 +6,21 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-/// Process-owned state shared across every successfully applied resource generation.
+/// Process-owned state shared across every active gateway generation.
 pub(crate) struct Application {
     concurrency: ConcurrencyLimit,
     llm: SharedResources,
-    limits: nyro_limit::token::Registry,
-    pools: nyro_mcp::runtime::Pools,
 }
 impl Application {
     pub(crate) fn new(concurrency: usize) -> anyhow::Result<Self> {
         Ok(Self {
             concurrency: ConcurrencyLimit::new(concurrency)?,
             llm: Default::default(),
-            limits: Default::default(),
-            pools: Default::default(),
-        })
-    }
-    pub(crate) fn candidate(
-        &self,
-        snapshot: &nyro_config::compile::Snapshot,
-    ) -> anyhow::Result<Candidate<GatewayRuntime>> {
-        let compiled = snapshot.compile(&self.limits, self.pools.clone())?;
-        Ok(Candidate {
-            version: "resources-v1".into(),
-            fingerprint: Some(nyro_sync::fingerprint(snapshot)?),
-            value: self.runtime(compiled)?,
-            components: vec![],
         })
     }
     pub(crate) fn runtime(
         &self,
-        compiled: nyro_config::compile::Compiled,
+        compiled: nyro_config::gateway::Compiled,
     ) -> anyhow::Result<GatewayRuntime> {
         let keys = Arc::new(compiled.keys);
         Ok(GatewayRuntime {
@@ -48,26 +32,8 @@ impl Application {
                 self.llm.clone(),
                 compiled.llm_policies,
             )?,
-            mcp: nyro_mcp::Runtime::with_policies(
-                compiled.mcp,
-                keys,
-                self.concurrency.clone(),
-                compiled.mcp_policies,
-            )?,
+            mcp: nyro_mcp::Runtime::new(compiled.mcp, keys, self.concurrency.clone())?,
         })
-    }
-    pub(crate) async fn apply(
-        &self,
-        host: &Host<GatewayRuntime>,
-        snapshot: &nyro_config::compile::Snapshot,
-    ) -> Result<(), nyro_sync::ApplyError> {
-        let candidate = self
-            .candidate(snapshot)
-            .map_err(|_| nyro_sync::ApplyError::Rejected("invalid_config"))?;
-        activate(host, candidate)
-            .await
-            .map_err(|_| nyro_sync::ApplyError::Retry("activation_failed"))?;
-        Ok(())
     }
 }
 

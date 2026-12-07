@@ -1,5 +1,2 @@
-//! Runtime resource configuration. Process bootstrap settings belong to the host.
-pub mod compile;
+//! Personal gateway configuration for SQLite, startup YAML and single-model mode.
 pub mod gateway;
-pub mod resources;
-pub use resources::{Error as ConfigError, Resources as Config};

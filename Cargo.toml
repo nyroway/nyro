@@ -11,7 +11,6 @@ name = "openlynx"
 path = "src/main.rs"
 
 [dependencies]
-nyro-sync = { path = "crates/nyro-sync" }
 nyro-control = { path = "crates/nyro-control" }
 nyro-kernel = { path = "crates/nyro-kernel" }
 nyro-config = { path = "crates/nyro-config" }
@@ -46,11 +45,22 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
-tower = { version = "0.5", features = ["util"] }
 
 [workspace]
 resolver = "2"
-members = ["crates/nyro-mcp", "crates/nyro-control", "crates/nyro-protocol", "crates/nyro-provider", "crates/nyro-authn", "crates/nyro-authz", "crates/nyro-balance", "crates/nyro-sync", "crates/nyro-limit", "crates/nyro-llm", "crates/nyro-config", "crates/nyro-kernel", "crates/nyro-core", "crates/nyro-tools", "src-tauri", "src-server"]
+members = [
+    "crates/nyro-authn",
+    "crates/nyro-authz",
+    "crates/nyro-balance",
+    "crates/nyro-config",
+    "crates/nyro-control",
+    "crates/nyro-kernel",
+    "crates/nyro-limit",
+    "crates/nyro-llm",
+    "crates/nyro-mcp",
+    "crates/nyro-protocol",
+    "crates/nyro-provider",
+]
 
 [workspace.package]
 version = "1.8.3"
@@ -62,15 +72,12 @@ repository = "https://github.com/nyroway/nyro"
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.7", features = ["macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["stream", "json", "rustls-tls-native-roots", "http2", "charset", "macos-system-configuration"] }
-tower-http = { version = "0.6", features = ["cors", "trace"] }
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "postgres", "mysql", "tls-rustls"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 async-trait = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde"] }
 anyhow = "1"
 thiserror = "2"
 

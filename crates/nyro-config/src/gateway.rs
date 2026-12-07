@@ -1,8 +1,10 @@
 //! Personal gateway resources. Only the YAML loader interprets environment references.
-use crate::compile::Compiled;
 use anyhow::{Context, Result, bail, ensure};
 use nyro_authn::KeyAuth;
-use nyro_llm::{config as llm, runtime::Policies};
+use nyro_llm::{
+    config as llm,
+    runtime::{Options, Policies},
+};
 use nyro_mcp::config as mcp;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -14,6 +16,15 @@ pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_RESOURCE_ID_BYTES: usize = 2048;
 const LOCAL_SUBJECT: &str = "local";
 const DEFAULT_UPSTREAM_KEY_ENV: &str = "OPENLYNX_API_KEY";
+
+/// Validated settings for the gateway runtimes.
+pub struct Compiled {
+    pub llm: llm::Config,
+    pub llm_policies: Policies,
+    pub options: Options,
+    pub mcp: mcp::Config,
+    pub keys: KeyAuth,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -368,7 +379,6 @@ fn compile_resources(
         },
         options: Default::default(),
         mcp,
-        mcp_policies: Default::default(),
     })
 }
 

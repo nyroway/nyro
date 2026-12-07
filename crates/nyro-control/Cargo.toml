@@ -6,15 +6,11 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-uuid.workspace = true
 nyro-config = { path = "../nyro-config" }
-nyro-llm = { path = "../nyro-llm" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
-tokio.workspace = true
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "tls-rustls"] }
+sqlx.workspace = true
 argon2 = { version = "0.5", features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]

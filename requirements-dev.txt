@@ -1,2 +1,1 @@
-pytest==8.4.1
-pytest-rerunfailures==14.0
+playwright==1.60.0
