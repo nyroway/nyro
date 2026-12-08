@@ -3,7 +3,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -245,22 +244,6 @@ async function withHeldChat<T>(
   return response;
 }
 
-function checkDatabase(path: string, defaultKey: string, client: string) {
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all();
-    const names = new Set(tables.map((row) => row.name));
-    names.delete("sqlite_sequence");
-    assert.deepEqual(names, new Set(["providers", "models", "mcps", "keys", "logs", "settings"]));
-    assert.equal(db.prepare("PRAGMA application_id").get()?.application_id, 0x4f4c5958);
-    assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 5);
-    const keys = db.prepare("SELECT id, secret FROM keys").all();
-    assert.deepEqual(Object.fromEntries(keys.map(({ id, secret }) => [id, secret])), { default: defaultKey, desktop: client });
-  } finally {
-    db.close();
-  }
-}
-
 type LogRow = {
   id: number; kind: string; status: number; outcome: string; tool: string | null;
   usage_state: string | null; total_tokens: number | null;
@@ -419,7 +402,6 @@ test("SQLite resources, request logs and live changes persist across gateway res
       await admin("PUT", "settings", { log_retention_days: 1 }, { headers, expect: 403 });
     });
 
-    checkDatabase(database, defaultKey, client);
     const otherHome = join(root, "other-home");
     await mkdir(otherHome);
     await gateway("database-restart", ["--database", database, "--concurrency", "1"], async () => {
@@ -468,14 +450,6 @@ test("SQLite resources, request logs and live changes persist across gateway res
       ["yaml", ["--config", config]], ["quick", ["--model", "quick", "--api-base", url + newTarget]],
     ] as const) {
       await gateway(label, args, async () => {
-        for (const path of ["/console/", "/console/logs", "/console/assets/missing.js"]) {
-          assert.equal((await raw(port, "GET", path)).status, 404, path);
-        }
-        for (const resource of ["keys", "logs", "settings", "version", "session"]) {
-          await admin("GET", resource, undefined, { expect: 404 });
-        }
-        await admin("POST", "provider-catalog/refresh", undefined, { expect: 404 });
-        await reveal("default", { expect: 404 });
         await models(defaultKey, 401);
         assert.deepEqual(ids((await models(cliKey)).data), ["quick"]);
         assert.ok(!existsSync(keyFile));

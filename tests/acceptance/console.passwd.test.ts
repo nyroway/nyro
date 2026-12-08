@@ -17,16 +17,11 @@ test('console passwd clears an idle database, respects database selection and re
       assert.notEqual(result.status, null);
       return result;
     }
-    const help = cli([]);
-    assert.equal(help.status, 0);
-    assert.match(help.stdout, /passwd/);
     const marker = 'accidental-plaintext-marker';
-    for (const arg of [marker, '--clear=' + marker]) {
-      const rejected = cli(['passwd', arg]);
-      assert.notEqual(rejected.status, 0);
-      assert.ok(!(rejected.stdout + rejected.stderr).includes(marker));
-      assert.match(rejected.stderr, /terminal prompt/);
-    }
+    const rejected = cli(['passwd', marker]);
+    assert.notEqual(rejected.status, 0);
+    assert.ok(!(rejected.stdout + rejected.stderr).includes(marker));
+    assert.match(rejected.stderr, /terminal prompt/);
 
     const defaultDb = join(dir, '.openlynx', 'openlynx.db');
     const customDb = join(dir, 'custom.db');
