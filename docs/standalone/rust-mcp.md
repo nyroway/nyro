@@ -21,7 +21,9 @@ keys:
 
 The service ID accepts 1–64 ASCII letters, digits, hyphens or underscores. Supply a complete HTTP(S) upstream URL with a host and an optional path. URLs containing credentials, a query or a fragment are rejected. `api_key` is optional for an upstream that accepts unauthenticated requests. The YAML loader resolves `env.NAME` at startup. Enter literal values in the console. [Configuration validation](../../crates/openlynx-mcp/src/config.rs)
 
-Use at least one unique, exact tool name in `allowed_tools`. Listing shows permitted tools, and calling a tool outside this list returns HTTP 403 before the upstream receives the call. Omitting `keys` from YAML uses the owner-only `~/.openlynx/client.key` file. In SQLite mode, copy a gateway client key from the console’s Keys page. [Personal gateway acceptance test](../../tests/openlynx_mcp_smoke.py)
+Use at least one unique, exact tool name in `allowed_tools`. Listing shows permitted tools, and calling a tool outside this list returns HTTP 403 before the upstream receives the call.
+
+If YAML `keys` is omitted or empty, set `OPENLYNX_CLIENT_KEY` for unattended use or copy the temporary key shown in the terminal for this run. In SQLite mode, copy a gateway client key from the console’s Keys page. [Personal gateway acceptance test](../../tests/openlynx_mcp_smoke.py)
 
 ## Connect a client
 

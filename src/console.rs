@@ -33,11 +33,9 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
             Ok(())
         }
         Some(Command::Passwd(options)) => {
-            run_passwd_with(
-                options,
-                crate::client_key::default_database_path,
-                |prompt| rpassword::prompt_password(prompt),
-            )
+            run_passwd_with(options, crate::personal::default_database_path, |prompt| {
+                rpassword::prompt_password(prompt)
+            })
             .await
         }
     }

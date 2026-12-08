@@ -57,9 +57,10 @@ def gateway_environment(directory, **overrides):
 
 
 @contextmanager
-def process(directory, name, *args, env=None, binary=BINARY):
+def process(directory, name, *args, env=None, binary=BINARY, stdout=None, stderr=None):
     with open(directory / f"{name}.log", "wb") as log:
-        child = subprocess.Popen([str(binary), *args], stdout=log, stderr=log,
+        child = subprocess.Popen([str(binary), *args], stdout=log if stdout is None else stdout,
+                                 stderr=log if stderr is None else stderr,
                                  env=gateway_environment(directory, **(env or {})))
         try:
             yield child

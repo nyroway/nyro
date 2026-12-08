@@ -122,7 +122,7 @@ openlynx --model deepseek/deepseek-flash
 openlynx --model my-chat --api-base https://llm.example.com/v1/messages
 ```
 
-快速模式读取厂商声明的环境变量。厂商未声明变量名时才使用 `OPENLYNX_API_KEY`，选中的变量必须有值。客户端使用 `~/.openlynx/client.key` 中的密钥，该文件由网关在首次使用时创建。快速模式与 YAML 模式共用模型和健康检查接口，默认监听 `127.0.0.1:19530`。可用 `--listen` 指定地址，按 Ctrl-C 停止。
+快速模式从厂商声明的环境变量中读取上游凭证。厂商未声明变量名时使用 `OPENLYNX_API_KEY`，选中的变量必须有值。客户端使用 `OPENLYNX_CLIENT_KEY` 指定的密钥，或启动时终端显示的临时密钥。快速模式与 YAML 模式提供相同的模型和健康检查接口，默认监听 `127.0.0.1:19530`。可用 `--listen` 指定地址，按 Ctrl-C 停止。
 
 `serve` 子命令可以省略。个人模式的 `--model`、`--config` 和 `--database` 互斥。`--model` 与 `--config` 都只提供网关，控制台路径返回 404。完整启动参数见 `openlynx serve --help`。
 
@@ -155,11 +155,15 @@ models:
 
 设置 `MY_CHAT_API_KEY` 后运行 `openlynx serve --config gateway.yaml`。网关在启动时读取一次文件，默认监听 `127.0.0.1:19530`，可用 `--listen` 指定地址。模型、MCP 服务和健康检查共用该端口，控制台和管理路径返回 404。
 
-省略 `keys` 或填写 `[]` 时，网关创建或复用 `~/.openlynx/client.key`，客户端使用文件中的密钥。Unix 上新文件的权限为 `0600`，Windows 上通过访问控制列表将访问权限限定给当前用户。也可以在 `keys` 中为每个客户端密钥填写 `id` 和 `key`。每个有效密钥都能访问所有已配置的模型和 MCP 服务，每个服务单独限定可用工具。完整写成 `env.MY_CHAT_API_KEY` 的值在启动时从环境变量读取，变量缺失或为空会导致启动失败。
+在 `keys` 中为每个客户端密钥填写 `id` 和 `key`。列表中的每个密钥都能访问所有已配置的模型和 MCP 服务，每个服务单独限定可用工具。完整写成 `env.MY_CHAT_API_KEY` 的值在启动时从环境变量读取，变量缺失或为空会导致启动失败。
+
+省略 `keys` 或填写 `[]` 时，网关优先使用 `OPENLYNX_CLIENT_KEY`。客户端密钥须由一个或多个可打印的非空白 ASCII 字符组成。如果两处均未指定，网关会在内存中生成临时密钥，启动成功后在终端显示一次，进程退出后即失效。如果标准输出和标准错误都已重定向，必须在 YAML 中配置 `keys` 或设置 `OPENLYNX_CLIENT_KEY` 才能启动。
+
+在客户端所在的终端，将 `OPENLYNX_CLIENT_KEY` 设为已配置的密钥或启动时显示的临时密钥，然后运行以下命令。
 
 ```sh
 curl http://127.0.0.1:19530/v1/models \
-  -H "Authorization: Bearer $(cat ~/.openlynx/client.key)"
+  -H "Authorization: Bearer $OPENLYNX_CLIENT_KEY"
 ```
 
 客户端使用的模型名为 `my-chat`。无前缀的 `my-chat` 也是自定义模型。完整 `api_base` 的路径末尾支持 `/chat/completions`、`/responses`、`/messages`、`/embeddings` 或 `/models/<上游模型名>:generateContent`。网关保留路径前缀和查询参数。配置 Gemini 时在 URL 中填写实际的上游模型名，`alt` 由网关管理。流式请求会自动使用 streamGenerateContent 并添加 `alt=sse`。解析后的公开模型名必须唯一。

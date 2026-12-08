@@ -41,7 +41,8 @@ def main():
         config = root / "personal.yaml"
         upstream_base = f"http://127.0.0.1:{upstream.server_port}"
         args = ["--config", str(config), "--listen", f"127.0.0.1:{listen}"]
-        environment = {"TEST_MCP_TOKEN": UPSTREAM, "RUST_LOG": "debug,rmcp=trace"}
+        env_key = "mcp-environment-client-marker"
+        environment = {"TEST_MCP_TOKEN": UPSTREAM, "OPENLYNX_CLIENT_KEY": env_key, "RUST_LOG": "debug,rmcp=trace"}
 
         mcps_yaml = f"""mcps:
   - id: one
@@ -53,12 +54,11 @@ def main():
     allowed_tools: [read, stream]
 """
         config.write_text(mcps_yaml)
-        with process(root, "generated-key", *args, env=environment) as child:
+        with process(root, "environment-key", *args, env=environment) as child:
             wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
-            generated = (root / ".openlynx/client.key").read_text().strip()
-            assert mcp(listen, key=generated)[0] == 200
+            assert mcp(listen, key=env_key)[0] == 200
             assert mcp(listen, key=None)[0] == 401
-            assert request(listen, "GET", "/v1/models", key=generated)["data"] == []
+            assert request(listen, "GET", "/v1/models", key=env_key)["data"] == []
 
         config.write_text(mcps_yaml + f"""models:
   - id: public
@@ -73,7 +73,7 @@ keys:
             prompt = {"model": "public", "messages": [{"role": "user", "content": "hello"}]}
             chat = request(listen, "POST", "/v1/chat/completions", prompt, key=CLIENT)
             assert chat["choices"][0]["message"]["content"] == "hello"
-            for invalid in [generated, UPSTREAM]:
+            for invalid in [env_key, UPSTREAM]:
                 request(listen, "POST", "/v1/chat/completions", prompt, key=invalid, expect=401)
                 assert mcp(listen, key=invalid)[0] == 401
             for server, allowed in [("one", ["read"]), ("two", ["read", "stream"])]:
@@ -97,9 +97,10 @@ keys:
                     [] if token_value is None else [(token_value, 1), (token_value, 2)]
                 ), events
 
+        assert not (root / ".openlynx").exists()
         for log in root.glob("*.log"):
             output = log.read_text()
-            for secret in [CLIENT, generated, UPSTREAM, RESULT]:
+            for secret in [CLIENT, env_key, UPSTREAM, RESULT]:
                 assert secret not in output, "sensitive data found in gateway logs"
     print("OpenLynx personal MCP smoke passed")
 

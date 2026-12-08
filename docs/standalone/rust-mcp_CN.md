@@ -21,7 +21,9 @@ keys:
 
 服务 ID 长度为 1–64，只接受 ASCII 字母、数字、中划线和下划线。上游 URL 须为完整 HTTP(S) 地址，可包含路径。网关拒绝内含凭证、查询参数或片段的 URL。上游允许免认证访问时，可省略 `api_key`。YAML 加载器在启动时解析 `env.NAME`，在控制台中请填写凭证的实际值。[配置校验](../../crates/openlynx-mcp/src/config.rs)
 
-`allowed_tools` 至少包含一个工具名，每项须唯一且精确匹配。列表仅返回获准工具。调用未获准的工具时，网关在联系上游前返回 HTTP 403。YAML 省略 `keys` 时，客户端密钥保存在仅所有者可读的 `~/.openlynx/client.key`。SQLite 模式可在控制台的密钥页复制客户端密钥。[个人网关验收用例](../../tests/openlynx_mcp_smoke.py)
+`allowed_tools` 至少包含一个工具名，每项须唯一且精确匹配。列表仅返回获准工具。调用未获准的工具时，网关在联系上游前返回 HTTP 403。
+
+YAML 的 `keys` 省略或为空时，后台运行可设置 `OPENLYNX_CLIENT_KEY`，交互启动可复制终端显示的临时密钥，供本次运行使用。SQLite 模式可在控制台的密钥页复制客户端密钥。[个人网关验收用例](../../tests/openlynx_mcp_smoke.py)
 
 ## 连接客户端
 

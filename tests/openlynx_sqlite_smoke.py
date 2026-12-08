@@ -156,6 +156,7 @@ def exercise(root, upstream):
     old_target = "/old/v1/chat/completions"
     new_target = "/new/v1/chat/completions"
     query_secret = "private-query-fixture"
+    cli_key = "file-and-model-client-marker"
     initial_target = old_target + "?token=" + query_secret
     model_path = "models/" + quote(MODEL, safe="")
     provider = {"id": "openai", "api_key": "sqlite-provider-test-key"}
@@ -165,7 +166,7 @@ def exercise(root, upstream):
     @contextmanager
     def gateway(label, *args, home=root):
         env = {"HOME": str(home), "USERPROFILE": str(home), "OPENLYNX_SQLITE_FIXTURE": "resolved-incorrectly",
-               "OPENLYNX_API_KEY": "quick-mode-test-key"}
+               "OPENLYNX_API_KEY": "quick-mode-test-key", "OPENLYNX_CLIENT_KEY": cli_key}
         with process(root, label, *args, "--listen", address, env=env) as child:
             wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
             yield
@@ -210,7 +211,7 @@ def exercise(root, upstream):
         admin("POST", "key-secret", {"id": "default", "all": True}, expect=422)
         admin("DELETE", "keys/default", expect=409)
         assert models(default_key)["data"] == []
-        for invalid_key in (None, "wrong-key", VENDOR_KEY):
+        for invalid_key in (None, "wrong-key", VENDOR_KEY, cli_key):
             models(invalid_key, expect=401)
 
         created = admin("POST", "keys", {"id": "desktop"}, expect=201)
@@ -358,8 +359,8 @@ def exercise(root, upstream):
             admin("POST", "provider-catalog/refresh", expect=404)
             reveal("default", expect=404)
             models(default_key, expect=401)
-            file_key = (db.parent / "client.key").read_text().strip()
-            assert [entry["id"] for entry in models(file_key)["data"]] == ["quick"]
+            assert [entry["id"] for entry in models(cli_key)["data"]] == ["quick"]
+            assert not (db.parent / "client.key").exists()
 
     renamed_db = str(other_home / "rename.db")
     with gateway("rename-key", "--database", renamed_db, home=other_home):
