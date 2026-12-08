@@ -43,7 +43,7 @@ def check_headless_keys(profile, args, env):
             assert b"OPENLYNX_CLIENT_KEY" in result.stderr and b"keys" in result.stderr
         else:
             assert b"invalid client key" in result.stderr
-        for secret in (b"invalid key marker", b"upstream-test-secret", b"olx_"):
+        for secret in (b"invalid key marker", b"upstream-test-secret", b"sk-"):
             assert secret not in result.stdout + result.stderr
 
 
@@ -64,7 +64,7 @@ def check_terminal_key(root, args, env, stream, previous, fixed_key=None):
             wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
             output = read_terminal(master)
             if fixed_key is None:
-                match = re.fullmatch(rb"Temporary client key: (olx_[A-Za-z0-9]{43})\r?\n", output)
+                match = re.fullmatch(rb"Temporary client key: (sk-[0-9a-f]{64})\r?\n", output)
                 assert match, "expected one temporary key on the terminal"
                 key = match.group(1).decode()
             else:

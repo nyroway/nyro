@@ -67,6 +67,8 @@ openlynx console passwd --clear  # 移除密码，恢复本机免登录
 
 ### 管理资源
 
+OpenLynx 自动生成的客户端密钥以 `sk-` 开头，后接 64 个小写十六进制字符（32 个随机字节）。SQLite 中自动生成的密钥和终端显示的临时密钥都采用这个格式。
+
 向 `PUT /console/api/v1/keys/desktop` 发送 `{"id":"desktop","rotate":true}` 即可轮换密钥。旧密钥会立即停止授权新请求。新密钥可在 **密钥** 页复制，或通过 `POST /console/api/v1/key-secret` 读取。
 
 `/console/api/v1/` 下提供 `providers`、`models`、`mcps` 和 `keys` 四个集合。

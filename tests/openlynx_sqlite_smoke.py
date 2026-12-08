@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -17,6 +18,7 @@ from openlynx_smoke import (
 )
 
 CLIENT_ERROR = range(400, 500)
+GENERATED_CLIENT_KEY = re.compile(r"sk-[0-9a-f]{64}")
 
 
 class ConsoleAssets(HTMLParser):
@@ -203,7 +205,7 @@ def exercise(root, upstream):
             reveal("default", headers=headers, expect=403)
             admin("POST", "provider-catalog/refresh", headers=headers, expect=403)
         first = reveal("default", headers={"Origin": "http://" + address})
-        assert first["id"] == "default" and first["key"]
+        assert first["id"] == "default" and GENERATED_CLIENT_KEY.fullmatch(first["key"])
         default_key = first["key"]
         assert reveal("default") == first
         reveal("unknown", expect=404)
@@ -217,7 +219,7 @@ def exercise(root, upstream):
         created = admin("POST", "keys", {"id": "desktop"}, expect=201)
         assert created == {"id": "desktop"}
         client = reveal("desktop")["key"]
-        assert client and client != default_key
+        assert GENERATED_CLIENT_KEY.fullmatch(client) and client != default_key
         admin("POST", "keys", {"id": "desktop"}, expect=CLIENT_ERROR)
         assert admin("PUT", "keys/desktop", {"id": "desktop"}) == {"id": "desktop"}
         for kind, resource in [("providers", provider), ("models", model), ("mcps", service)]:
@@ -376,6 +378,7 @@ def exercise(root, upstream):
         assert reveal(at_limit)["key"] == original
         assert admin("PUT", "keys/" + quote(at_limit, safe=""), {"id": "editor", "rotate": True}) == {"id": "editor"}
         replacement = reveal("editor")["key"]
+        assert GENERATED_CLIENT_KEY.fullmatch(replacement)
         assert replacement != original and reveal("editor")["key"] == replacement
         reveal(at_limit, expect=404)
         models(original, expect=401)

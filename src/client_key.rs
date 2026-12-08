@@ -1,12 +1,18 @@
 use anyhow::{Context, Result, bail};
-use rand::{
-    distributions::{Alphanumeric, DistString},
-    rngs::OsRng,
-};
+use rand::{RngCore, rngs::OsRng};
+use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 
 pub(crate) fn generate() -> String {
-    format!("olx_{}", Alphanumeric.sample_string(&mut OsRng, 43))
+    const PREFIX: &str = "sk-";
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let mut key = String::with_capacity(PREFIX.len() + bytes.len() * 2);
+    key.push_str(PREFIX);
+    for byte in bytes {
+        write!(key, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    key
 }
 
 pub(crate) struct TemporaryKey {
