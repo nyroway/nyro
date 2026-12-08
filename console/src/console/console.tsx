@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useIsFetching, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsFetching, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronRight, Copy as CopyIcon, Database, FileText, Grid2X2, House, KeyRound, LogOut,
-  Menu, Moon, PanelLeft, Plug, RefreshCw, Search, Settings2, Sun,
+  Menu, Moon, PanelLeft, RefreshCw, Search, Settings2, Sun,
 } from "lucide-react";
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { resolveInitialLocale, type Locale } from "../lib/messages";
-import { catalogKey, refreshCatalog, signOut, type ResourceKind, type Session } from "./api";
+import { catalogKey, getVersion, refreshCatalog, signOut, type ResourceKind, type Session } from "./api";
 import { OpenLynxWordmark } from "./brand-logo";
 import { CommandPalette } from "./command-palette";
 import { copy, type Copy } from "./copy";
@@ -23,7 +23,6 @@ import "./console.css";
 const resourcePages: [string, ResourceKind][] = [
   ["models", "models"],
   ["models/providers", "providers"],
-  ["mcps", "mcps"],
   ["keys", "keys"],
 ];
 
@@ -103,6 +102,11 @@ function Workspace({
   const client = useQueryClient();
   const notify = useToast();
   const fetching = useIsFetching({ queryKey: ["console"] });
+  const version = useQuery({
+    queryKey: ["console", "version"],
+    queryFn: ({ signal }) => getVersion(signal),
+    staleTime: Infinity,
+  });
   const catalogRefresh = useMutation({
     mutationFn: refreshCatalog,
     networkMode: "always",
@@ -117,7 +121,6 @@ function Workspace({
   const titles: Record<string, string> = {
     "/models": c.models,
     "/models/providers": c.providers,
-    "/mcps": "MCP",
     "/keys": c.keys,
     "/logs": c.logs,
     "/settings": c.settings,
@@ -171,7 +174,7 @@ function Workspace({
       }
       if (gPending.current) {
         gPending.current = false;
-        const map: Record<string, string> = { o: "/", m: "/models", p: "/mcps", k: "/keys", l: "/logs", s: "/settings" };
+        const map: Record<string, string> = { o: "/", m: "/models", k: "/keys", l: "/logs", s: "/settings" };
         if (map[key]) navigate(map[key]);
       } else if (key === "g") {
         gPending.current = true;
@@ -196,7 +199,7 @@ function Workspace({
         <Link className="brand-link" to="/" aria-label="OpenLynx" onClick={() => setMenuOpen(false)}>
           <OpenLynxWordmark collapsed={railCollapsed && !menuOpen} />
         </Link>
-        <span className="brand-badge">SQLite</span>
+        {version.data && <span className="brand-badge" title={version.data.version}>v{version.data.version}</span>}
       </div>
 
       <div className="gw-card" title={`${c.gatewayOnline} · ${hostLabel}`}>
@@ -219,7 +222,7 @@ function Workspace({
         </div>
         <div className="gw-meta">
           <span><Database />SQLite</span>
-          <span>{c.access}</span>
+          <span>{c.llmGateway}</span>
         </div>
       </div>
 
@@ -231,9 +234,6 @@ function Workspace({
         <div className="nav-label">{c.gatewayGroup}</div>
         <NavLink to="/models" onClick={() => setMenuOpen(false)} title={c.models}>
           <Grid2X2 /><span className="nav-text">{c.models}</span>
-        </NavLink>
-        <NavLink to="/mcps" onClick={() => setMenuOpen(false)} title="MCP">
-          <Plug /><span className="nav-text">MCP</span>
         </NavLink>
         <NavLink to="/keys" onClick={() => setMenuOpen(false)} title={c.keys}>
           <KeyRound /><span className="nav-text">{c.keys}</span>

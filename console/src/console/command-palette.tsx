@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
-  Building2, Copy as CopyIcon, FileText, Grid2X2, House, KeyRound, Moon, PanelLeft, Plug, Search, Settings2, Sun,
+  Building2, Copy as CopyIcon, FileText, Grid2X2, House, KeyRound, Moon, PanelLeft, Search, Settings2, Sun,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import type { Copy } from "./copy";
@@ -51,7 +51,6 @@ function CommandPaletteDialog({
     { id: "go-overview", group: c.navigate, label: c.overview, hint: "G O", icon: <House />, run: () => navigate("/") },
     { id: "go-models", group: c.navigate, label: c.models, hint: "G M", icon: <Grid2X2 />, run: () => navigate("/models") },
     { id: "go-providers", group: c.navigate, label: c.providers, icon: <Building2 />, run: () => navigate("/models/providers") },
-    { id: "go-mcp", group: c.navigate, label: c.mcpServers, hint: "G P", icon: <Plug />, run: () => navigate("/mcps") },
     { id: "go-keys", group: c.navigate, label: c.keys, hint: "G K", icon: <KeyRound />, run: () => navigate("/keys") },
     { id: "go-logs", group: c.navigate, label: c.logs, hint: "G L", icon: <FileText />, run: () => navigate("/logs") },
     { id: "go-settings", group: c.navigate, label: c.settings, hint: "G S", icon: <Settings2 />, run: () => navigate("/settings") },

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Activity, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Shield, Zap,
+  Activity, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Shield, Zap,
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Locale } from "../lib/messages";
@@ -12,7 +12,6 @@ import { modelName } from "./resource-fields";
 import { useToast } from "./toast-context";
 
 type LlmSnip = "cURL" | "Python" | "Claude Code" | "Codex CLI";
-type McpSnip = "Cursor / Claude" | "cURL";
 
 function CopyEndpoint({ address, c }: { address: string; c: Copy }) {
   const [state, setState] = useState<"idle" | "copied" | "manual">("idle");
@@ -95,59 +94,18 @@ function renderLlmSnippet(tab: LlmSnip, origin: string, model: string): { text: 
   };
 }
 
-function renderMcpSnippet(tab: McpSnip, origin: string, server: string): { text: string; node: ReactNode } {
-  const endpoint = `${origin}/mcp/${encodeURIComponent(server)}`;
-  const key = "$OPENLYNX_KEY";
-  if (tab === "cURL") {
-    const text = `curl ${endpoint} \\\n  -H "Authorization: Bearer ${key}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}'`;
-    return {
-      text,
-      node: (
-        <>
-          <span className="t-f">curl</span> {endpoint} \{"\n"}
-          {"  "}<span className="t-k">-H</span> <span className="t-s">"Authorization: Bearer <span className="t-v">{key}</span>"</span> \{"\n"}
-          {"  "}<span className="t-k">-H</span> <span className="t-s">"Content-Type: application/json"</span> \{"\n"}
-          {"  "}<span className="t-k">-d</span> <span className="t-s">'{`{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}`}'</span>
-        </>
-      ),
-    };
-  }
-  const text = `{\n  "mcpServers": {\n    "${server}": {\n      "url": "${endpoint}",\n      "headers": { "Authorization": "Bearer ${key}" }\n    }\n  }\n}`;
-  return {
-    text,
-    node: (
-      <>
-        &#123;{"\n"}
-        {"  "}<span className="t-s">"mcpServers"</span>: &#123;{"\n"}
-        {"    "}<span className="t-s">"{server}"</span>: &#123;{"\n"}
-        {"      "}<span className="t-s">"url"</span>: <span className="t-s">"{endpoint}"</span>,{"\n"}
-        {"      "}<span className="t-s">"headers"</span>: &#123; <span className="t-s">"Authorization"</span>: <span className="t-s">"Bearer <span className="t-v">{key}</span>"</span> &#125;{"\n"}
-        {"    "}&#125;{"\n"}
-        {"  "}&#125;{"\n"}&#125;
-      </>
-    ),
-  };
-}
-
 export function Overview({ c, locale, passwordSet }: { c: Copy; locale: Locale; passwordSet: boolean }) {
-  const [kind, setKind] = useState<"llm" | "mcp">("llm");
-  const [server, setServer] = useState("");
   const [llmTab, setLlmTab] = useState<LlmSnip>("cURL");
-  const [mcpTab, setMcpTab] = useState<McpSnip>("Cursor / Claude");
   const notify = useToast();
 
   const resources = useQuery({ queryKey: ["console", "resources"], queryFn: ({ signal }) => getResources(signal) });
   const activity = useQuery({ queryKey: ["console", "activity"], queryFn: ({ signal }) => getActivity(signal), refetchInterval: 15_000 });
 
-  const servers = resources.data?.servers ?? [];
-  const current = servers.includes(server) ? server : servers[0];
   const origin = import.meta.env.DEV ? import.meta.env.DEV_GATEWAY_ORIGIN : window.location.origin;
-  const address = kind === "llm" ? origin + "/v1" : current ? origin + "/mcp/" + encodeURIComponent(current) : null;
+  const address = origin + "/v1";
   const sampleModel = resources.data?.firstModel ? modelName(resources.data.firstModel).name : "your-model";
 
-  const snippet = kind === "llm"
-    ? renderLlmSnippet(llmTab, origin, sampleModel)
-    : renderMcpSnippet(mcpTab, origin, current ?? "your-server");
+  const snippet = renderLlmSnippet(llmTab, origin, sampleModel);
 
   const steps = [
     { done: (resources.data?.providers ?? 0) > 0, label: c.stepProvider, to: "/models/providers", meta: resources.data?.providers ? count(resources.data.providers, locale) : undefined },
@@ -171,7 +129,6 @@ export function Overview({ c, locale, passwordSet }: { c: Copy; locale: Locale; 
         {resources.data && (
           <div className="shortcuts">
             <Link to="/models"><Grid2X2 />{c.models}<small>{count(resources.data.models, locale)}</small></Link>
-            <Link to="/mcps"><Plug />MCP<small>{count(servers.length, locale)}</small></Link>
             <Link to="/keys"><KeyRound />{c.keys}<small>{count(resources.data.keys, locale)}</small></Link>
           </div>
         )}
@@ -180,58 +137,28 @@ export function Overview({ c, locale, passwordSet }: { c: Copy; locale: Locale; 
       <div className="ov-grid">
         <section className="card c8" aria-label={c.endpoint}>
           <div className="connect-top">
-            <div className="switch" role="group" aria-label={c.endpoint}>
-              <button type="button" aria-pressed={kind === "llm"} onClick={() => setKind("llm")}>
-                <Grid2X2 />{c.llmGateway}
-              </button>
-              <button type="button" aria-pressed={kind === "mcp"} onClick={() => setKind("mcp")}>
-                <Plug />{c.mcpGateway}
-              </button>
-            </div>
-            {kind === "mcp" && servers.length > 0 ? (
-              <select value={current} onChange={e => setServer(e.target.value)} aria-label={c.server}>
-                {servers.map(id => <option key={id}>{id}</option>)}
-              </select>
-            ) : (
-              <small style={{ color: "var(--text-3)", fontSize: "12px" }}>{kind === "llm" ? c.openaiBase : c.mcpEndpoint}</small>
-            )}
+            <h2><Grid2X2 />{c.llmGateway}</h2>
+            <small>{c.openaiBase}</small>
           </div>
 
           <div className="endpoint-row">
-            <div className="address">
-              {address ?? (resources.isError ? c.failed : resources.isPending ? c.loading : c.noServers)}
-            </div>
-            {address && <CopyEndpoint key={address} address={address} c={c} />}
+            <div className="address">{address}</div>
+            <CopyEndpoint address={address} c={c} />
           </div>
 
           <div className="proto-chips">
-            {kind === "llm" ? (
-              ["OpenAI Chat", "OpenAI Responses", "Anthropic Messages", "Gemini", "Embeddings"].map(p => (
-                <span key={p} className="chip">{p}</span>
-              ))
-            ) : (
-              <>
-                <span className="chip">Streamable HTTP</span>
-                {servers.slice(0, 4).map(id => <span key={id} className="chip mono">{id}</span>)}
-              </>
-            )}
+            {["OpenAI Chat", "OpenAI Responses", "Anthropic Messages", "Gemini", "Embeddings"].map(p => (
+              <span key={p} className="chip">{p}</span>
+            ))}
           </div>
 
           <div className="code-box">
             <div className="code-tabs" role="tablist" aria-label={c.clientSnippets}>
-              {kind === "llm" ? (
-                (["cURL", "Python", "Claude Code", "Codex CLI"] as const).map(tab => (
-                  <button key={tab} type="button" role="tab" aria-selected={llmTab === tab} onClick={() => setLlmTab(tab)}>
-                    {tab}
-                  </button>
-                ))
-              ) : (
-                (["Cursor / Claude", "cURL"] as const).map(tab => (
-                  <button key={tab} type="button" role="tab" aria-selected={mcpTab === tab} onClick={() => setMcpTab(tab)}>
-                    {tab}
-                  </button>
-                ))
-              )}
+              {(["cURL", "Python", "Claude Code", "Codex CLI"] as const).map(tab => (
+                <button key={tab} type="button" role="tab" aria-selected={llmTab === tab} onClick={() => setLlmTab(tab)}>
+                  {tab}
+                </button>
+              ))}
               <button
                 type="button"
                 className="icon-button sm copy-snip"
@@ -343,7 +270,7 @@ export function Overview({ c, locale, passwordSet }: { c: Copy; locale: Locale; 
               <h2>{c.recent}</h2>
               <Link className="quiet" to="/logs">{c.viewLogs}<ChevronRight /></Link>
             </div>
-            <LogTable rows={activity.data.recent} c={c} locale={locale} kind="all" embedded />
+            <LogTable rows={activity.data.recent} c={c} locale={locale} embedded />
           </section>
         )}
       </div>

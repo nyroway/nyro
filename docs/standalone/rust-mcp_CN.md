@@ -2,7 +2,7 @@
 
 [English](rust-mcp.md)
 
-OpenLynx 为每个 MCP 服务在 `/mcp/{id}` 提供 Streamable HTTP 入口。SQLite 模式可在控制台的 MCP 页面添加服务。YAML 模式在 `mcps` 中配置服务，通过 `openlynx --config gateway.yaml` 启动。LLM 与 MCP 请求共用网关客户端密钥。[启动模式和密钥](rust-serve_CN.md)
+OpenLynx 为每个 MCP 服务在 `/mcp/{id}` 提供 Streamable HTTP 入口。在 YAML 的 `mcps` 中配置服务，通过 `openlynx --config gateway.yaml` 启动。SQLite 模式可通过 `POST /console/api/v1/mcps` 创建服务。LLM 与 MCP 请求共用网关客户端密钥。[启动模式和密钥](rust-serve_CN.md)
 
 ## 配置服务
 
@@ -19,7 +19,7 @@ keys:
     key: env.GATEWAY_CLIENT_KEY
 ```
 
-服务 ID 长度为 1–64，只接受 ASCII 字母、数字、中划线和下划线。上游 URL 须为完整 HTTP(S) 地址，可包含路径。网关拒绝内含凭证、查询参数或片段的 URL。上游允许免认证访问时，可省略 `api_key`。YAML 加载器在启动时解析 `env.NAME`，在控制台中请填写凭证的实际值。[配置校验](../../crates/openlynx-mcp/src/config.rs)
+服务 ID 长度为 1–64，只接受 ASCII 字母、数字、中划线和下划线。上游 URL 须为完整 HTTP(S) 地址，可包含路径。网关拒绝内含凭证、查询参数或片段的 URL。上游允许免认证访问时，可省略 `api_key`。YAML 加载器在启动时解析 `env.NAME`，通过 SQLite 管理 API 配置时应传入凭证的实际值。[配置校验](../../crates/openlynx-mcp/src/config.rs)
 
 `allowed_tools` 至少包含一个工具名，每项须唯一且精确匹配。列表仅返回获准工具。调用未获准的工具时，网关在联系上游前返回 HTTP 403。
 

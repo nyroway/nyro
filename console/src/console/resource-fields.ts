@@ -36,6 +36,6 @@ export function viewResource(kind: ResourceKind, row: Resource, catalog: Catalog
       details: [[c.serverId, row.id], [c.endpoint, endpoint], [c.upstreamUrl, row.url ?? "—"],
         [c.transport, "Streamable HTTP"], [c.allowedTools, tools], [c.token, row.has_api_key ? c.configured : c.noToken]] };
   }
-  return { title: row.id, subtitle: "", columns: [c.modelMcpAccess, c.hidden],
-    details: [[c.keyId, row.id], [c.keyAccess, c.modelMcpAccess], [c.clientKey, c.hidden]] };
+  return { title: row.id, subtitle: "", columns: [c.gatewayApis, c.hidden],
+    details: [[c.keyId, row.id], [c.keyAccess, c.gatewayApis], [c.clientKey, c.hidden]] };
 }

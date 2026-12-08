@@ -214,6 +214,10 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
     let recorder = super::Recorder(console.database.clone());
     let password_body = DefaultBodyLimit::max(16 * 1024);
     let api = Router::new()
+        .route(
+            "/version",
+            get(|| async { Json(json!({ "version": env!("CARGO_PKG_VERSION") })) }),
+        )
         .route("/logs", get(request_logs))
         .route("/logs/summary", get(log_summary))
         .route("/settings", get(settings).put(save_settings))

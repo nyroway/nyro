@@ -172,7 +172,9 @@ aside {
   border: 1px solid var(--line-2);
   border-radius: 99px;
   padding: 1px 7px;
-  flex: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   transition: opacity .2s;
 }
 .app.rail-collapsed .brand-badge { opacity: 0; pointer-events: none; }
@@ -516,35 +518,21 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 0 16px 0 18px;
+  min-height: 44px;
+  padding: 8px 16px 8px 18px;
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
 }
-.switch { display: flex; gap: 18px; }
-.switch button {
-  position: relative;
-  height: 44px;
+.connect-top h2 {
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  margin: 0;
   font-size: 13.5px;
-  color: var(--text-2);
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
+  font-weight: 500;
 }
-.switch button:hover { color: var(--text); }
-.switch button[aria-pressed="true"] { color: var(--text); font-weight: 500; border-color: var(--accent); }
-.switch button svg { width: 14px; height: 14px; }
-.connect-top select {
-  height: 28px;
-  max-width: 180px;
-  padding: 0 8px;
-  border-radius: 7px;
-  background: var(--surface-2);
-  border: 1px solid var(--line-2);
-  font: 12px var(--mono);
-  color: var(--text);
-}
+.connect-top h2 svg { width: 14px; height: 14px; }
+.connect-top small { font-size: 12px; color: var(--text-3); }
 
 .endpoint-row {
   display: flex;
