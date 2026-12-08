@@ -9,6 +9,7 @@ fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "${1:-}" in
     -h|--help)
         printf '%s\n' 'Install OpenLynx for the current user.' \
+            '  curl -fsSL https://get.lemconn.com/openlynx.sh | sh' \
             'VERSION=X.Y.Z selects a release (default: latest).' \
             'OPENLYNX_INSTALL_DIR selects the directory (default: ~/.local/bin).' \
             'DRY_RUN=1 prints the download and install paths.'
@@ -45,25 +46,30 @@ if [ "${DRY_RUN:-0}" = 1 ]; then
     exit 0
 fi
 
-mkdir -p "$install_dir"
-[ ! -d "$install_dir/openlynx" ] || fail "Install destination is a directory: $install_dir/openlynx"
-stage=$(mktemp -d "$install_dir/.openlynx.XXXXXXXX")
-trap 'rm -rf "$stage"' 0
-trap 'exit 1' HUP INT TERM
-for file in SHA256SUMS.txt "$asset"; do
-    curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$stage/$file" "$base/$file"
-done
-expected=$(awk -v name="$asset" 'NF == 2 && $2 == name { print $1 }' "$stage/SHA256SUMS.txt")
-if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum < "$stage/$asset")
-else
-    actual=$(shasum -a 256 < "$stage/$asset")
-fi
-[ "$expected" = "${actual%% *}" ] || fail "SHA-256 verification failed for $asset"
-chmod 755 "$stage/$asset"
-mv -f "$stage/$asset" "$install_dir/openlynx"
-printf 'Installed OpenLynx at %s/openlynx\n' "$install_dir"
-case ":$PATH:" in
-    *:"$install_dir":*) ;;
-    *) printf 'Add %s to your PATH to run openlynx from any directory.\n' "$install_dir" ;;
-esac
+install_binary() {
+    mkdir -p "$install_dir"
+    [ ! -d "$install_dir/openlynx" ] || fail "Install destination is a directory: $install_dir/openlynx"
+    stage=$(mktemp -d "$install_dir/.openlynx.XXXXXXXX")
+    trap 'rm -rf "$stage"' 0
+    trap 'exit 1' HUP INT TERM
+    for file in SHA256SUMS.txt "$asset"; do
+        curl -fsSL --retry 3 --proto '=https' --proto-redir '=https' -o "$stage/$file" "$base/$file"
+    done
+    expected=$(awk -v name="$asset" 'NF == 2 && $2 == name { print $1 }' "$stage/SHA256SUMS.txt")
+    if command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum < "$stage/$asset")
+    else
+        actual=$(shasum -a 256 < "$stage/$asset")
+    fi
+    [ "$expected" = "${actual%% *}" ] || fail "SHA-256 verification failed for $asset"
+    chmod 755 "$stage/$asset"
+    mv -f "$stage/$asset" "$install_dir/openlynx"
+    printf 'Installed OpenLynx at %s/openlynx\n' "$install_dir"
+    case ":$PATH:" in
+        *:"$install_dir":*) ;;
+        *) printf 'Add %s to your PATH to run openlynx from any directory.\n' "$install_dir" ;;
+    esac
+}
+
+# Start only after sh has read the complete installer from the pipe.
+install_binary
