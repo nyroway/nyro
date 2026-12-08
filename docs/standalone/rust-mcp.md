@@ -2,7 +2,7 @@
 
 [中文](rust-mcp_CN.md)
 
-OpenLynx exposes each configured MCP service at `/mcp/{id}` over Streamable HTTP. In SQLite mode, add a service on the console’s MCP page. In YAML mode, define the services under `mcps` and start the gateway with `openlynx --config gateway.yaml`. LLM and MCP requests use the same gateway client keys. [Gateway modes and keys](rust-serve.md)
+OpenLynx exposes each configured MCP service at `/mcp/{id}` over Streamable HTTP. Define services under `mcps` in YAML and start the gateway with `openlynx --config gateway.yaml`. In SQLite mode, create a service with `POST /console/api/v1/mcps`. LLM and MCP requests use the same gateway client keys. [Gateway modes and keys](rust-serve.md)
 
 ## Configure a service
 
@@ -19,7 +19,7 @@ keys:
     key: env.GATEWAY_CLIENT_KEY
 ```
 
-The service ID accepts 1–64 ASCII letters, digits, hyphens or underscores. Supply a complete HTTP(S) upstream URL with a host and an optional path. URLs containing credentials, a query or a fragment are rejected. `api_key` is optional for an upstream that accepts unauthenticated requests. The YAML loader resolves `env.NAME` at startup. Enter literal values in the console. [Configuration validation](../../crates/openlynx-mcp/src/config.rs)
+The service ID accepts 1–64 ASCII letters, digits, hyphens or underscores. Supply a complete HTTP(S) upstream URL with a host and an optional path. URLs containing credentials, a query or a fragment are rejected. `api_key` is optional for an upstream that accepts unauthenticated requests. The YAML loader resolves `env.NAME` at startup. Send literal values through the SQLite management API. [Configuration validation](../../crates/openlynx-mcp/src/config.rs)
 
 Use at least one unique, exact tool name in `allowed_tools`. Listing shows permitted tools, and calling a tool outside this list returns HTTP 403 before the upstream receives the call.
 

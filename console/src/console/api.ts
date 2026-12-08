@@ -1,11 +1,8 @@
-export type Kind = "llm" | "mcp";
-export type Filter = Kind | "all";
-
 export interface RequestLog {
   id: number;
   timestamp_ms: number;
   duration_ms: number;
-  kind: Kind;
+  kind: "llm";
   status: number;
   outcome: string;
   model: string | null;
@@ -14,9 +11,6 @@ export interface RequestLog {
   input_tokens: number | null;
   output_tokens: number | null;
   total_tokens: number | null;
-  service: string | null;
-  method: string | null;
-  tool: string | null;
 }
 
 interface Summary {
@@ -123,35 +117,37 @@ export function getSettings(signal: AbortSignal) {
   return read<Settings>("settings", signal);
 }
 
+export function getVersion(signal: AbortSignal) {
+  return read<{ version: string }>("version", signal);
+}
+
 export function saveSettings(days: number) {
   return api<Settings>("settings", { method: "PUT", body: JSON.stringify({ log_retention_days: days }) });
 }
 
 export async function getResources(signal: AbortSignal) {
-  const [models, providers, servers, keys] = await Promise.all(
-    ["models", "providers", "mcps", "keys"].map(path => read<Resource[]>(path, signal)),
+  const [models, providers, keys] = await Promise.all(
+    ["models", "providers", "keys"].map(path => read<Resource[]>(path, signal)),
   );
   return {
     models: models.length,
     firstModel: models[0]?.id ?? null,
     providers: providers.length,
-    servers: servers.map(row => row.id),
     keys: keys.length,
   };
 }
 
-export function getLogs(kind: Filter, limit: number, before: number | undefined, signal: AbortSignal) {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (kind !== "all") params.set("kind", kind);
+export function getLogs(limit: number, before: number | undefined, signal: AbortSignal) {
+  const params = new URLSearchParams({ kind: "llm", limit: String(limit) });
   if (before !== undefined) params.set("before", String(before));
   return read<RequestLog[]>("logs?" + params, signal);
 }
 
 export async function getActivity(signal: AbortSignal) {
   const [summary, settings, recent] = await Promise.all([
-    read<Summary>("logs/summary", signal),
+    read<Summary>("logs/summary?kind=llm", signal),
     getSettings(signal),
-    getLogs("all", 4, undefined, signal),
+    getLogs(4, undefined, signal),
   ]);
   return { summary, days: settings.log_retention_days, recent };
 }

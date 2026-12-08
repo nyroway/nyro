@@ -39,13 +39,15 @@ def check_console(listen):
     assets = ConsoleAssets()
     assets.feed(page.decode())
     assert assets.scripts and assets.styles
+    version = subprocess.check_output([BINARY, "--version"], text=True).split()[1]
+    assert request(listen, "GET", "/console/api/v1/version") == {"version": version}
     for url in assets.scripts + assets.styles:
         assert url.startswith("/console/assets/")
         code, mime, content = request_http(listen, "GET", url)
         assert code == 200 and content and ("javascript" in mime if url in assets.scripts else "text/css" in mime)
-    for subpage in ("models", "models/providers", "mcps", "keys", "logs?kind=mcp", "settings"):
+    for subpage in ("models", "models/providers", "keys", "logs", "settings"):
         assert request_http(listen, "GET", "/console/" + subpage) == (200, "text/html; charset=utf-8", page)
-    for path in ("/console/assets/missing.js", "/console/unknown"):
+    for path in ("/console/mcps", "/console/assets/missing.js", "/console/unknown"):
         assert request_http(listen, "GET", path)[0] == 404
     for path in ("/console/", "/console/logs", assets.scripts[0]):
         assert request_http(listen, "GET", path, headers={"Host": "foreign.invalid"})[0] == 403
@@ -93,7 +95,7 @@ def exercise_password(root):
         assert results.count(None) == 1 and any(r and r["error"]["code"] == "login_required" for r in results)
         assert api("GET", "session") == {"password_set": True, "authenticated": False}
         for method, resource, body in [
-                ("GET", "models", None), ("GET", "logs/summary", None), ("GET", "provider-catalog", None),
+                ("GET", "models", None), ("GET", "version", None), ("GET", "logs/summary", None), ("GET", "provider-catalog", None),
                 ("POST", "provider-catalog/refresh", None),
                 ("POST", "key-secret", {"id": "default"}), ("PUT", "settings", {"log_retention_days": 42}),
                 ("DELETE", "keys/default", None), ("PUT", "password", {"new_password": "ignored"})]:
@@ -355,6 +357,7 @@ def exercise(root, upstream):
             admin("GET", "keys", expect=404)
             admin("GET", "logs", expect=404)
             admin("GET", "settings", expect=404)
+            admin("GET", "version", expect=404)
             admin("GET", "session", expect=404)
             admin("POST", "provider-catalog/refresh", expect=404)
             reveal("default", expect=404)

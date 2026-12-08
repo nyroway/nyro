@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_APP_VERSION: string;
+  readonly DEV_GATEWAY_ORIGIN: string;
 }

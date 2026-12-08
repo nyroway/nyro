@@ -2,6 +2,7 @@
 from contextlib import ExitStack, closing
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import sqlite3
 import time
@@ -9,7 +10,7 @@ import time
 from playwright.sync_api import expect, sync_playwright
 
 from openlynx_smoke import (
-    MODEL, PUBLIC_MODEL, UPSTREAM, VENDOR_KEY, LocalUpstream, local_upstream,
+    BINARY, MODEL, PUBLIC_MODEL, UPSTREAM, VENDOR_KEY, LocalUpstream, local_upstream,
     mcp, port, process, request, request_http, wait,
 )
 
@@ -144,27 +145,18 @@ def configure_llm(page, listen, url):
     return key
 
 
-def configure_mcp(page, listen, key, url):
-    nav = page.get_by_role("navigation", name="Navigation")
-    dialog = page.get_by_role("dialog")
-    nav.get_by_role("link", name="MCP", exact=True).click()
-    page.get_by_role("button", name="Add server").click()
-    dialog.get_by_label("Server ID").fill("files")
-    dialog.get_by_label("Upstream URL").fill(url + "/tools")
-    dialog.get_by_role("textbox", name="Tool name 1").fill("broken")
-    dialog.get_by_role("button", name="Add tool").click()
-    dialog.get_by_role("textbox", name="Tool name 2").fill("read")
-    dialog.get_by_label("Upstream token").fill(UPSTREAM)
-    dialog.get_by_role("button", name="Save", exact=True).click()
-    page.get_by_role("button", name="files", exact=True).click()
-    expect(dialog).to_contain_text("/mcp/files")
-    dialog.get_by_role("button", name="Edit", exact=True).click()
-    expect(dialog.get_by_label("Upstream token")).to_have_value("")
-    dialog.get_by_role("button", name="Save", exact=True).click()
-    expect(dialog).to_have_count(0)
-    assert mcp(listen, key, "tools/call", "read")["result"]["structuredContent"] == [1, 2]
-    mcp(listen, key, "tools/call", "stream", expect=403)
-    nav.get_by_role("link", name="Overview").click()
+def verify_launch_navigation(page, origin):
+    version = subprocess.check_output([BINARY, "--version"], text=True).split()[1]
+    expect(page.locator(".brand-badge")).to_have_text("v" + version)
+    expect(page.get_by_role("navigation", name="Navigation").get_by_role("link")).to_have_text(
+        ["Overview", "Models", "Keys", "Logs", "Settings"])
+    expect(page.get_by_role("main")).not_to_contain_text("MCP")
+    page.get_by_role("button", name="Command palette").click()
+    expect(page.get_by_role("dialog")).not_to_contain_text("MCP")
+    page.keyboard.press("Escape")
+    page.keyboard.press("g")
+    page.keyboard.press("p")
+    expect(page).to_have_url(origin + "/console/")
 
 
 def verify_catalog_refresh(page, listen):
@@ -251,7 +243,7 @@ def verify_catalog_refresh(page, listen):
     page.evaluate("window.dispatchEvent(new Event('online'))")
 
 
-def verify_destination_edits(page, listen, url):
+def verify_destination_edits(page, url):
     nav = page.get_by_role("navigation", name="Navigation")
     dialog = page.get_by_role("dialog")
     other = url.replace("127.0.0.1", "localhost")
@@ -268,19 +260,7 @@ def verify_destination_edits(page, listen, url):
     dialog.get_by_role("combobox", name="Provider", exact=True).select_option("anthropic")
     provider_requires_key = dialog.get_by_label("Upstream API key").evaluate("input => input.required")
     dialog.get_by_role("button", name="Cancel").click()
-    names = ["read,write", " exact\ntool "]
-    request(listen, "POST", "/console/api/v1/mcps", {"id": "literal-tools", "url": url + "/tools",
-            "api_key": UPSTREAM, "allowed_tools": names}, expect=201)
-    nav.get_by_role("link", name="MCP", exact=True).click()
-    page.get_by_role("button", name="literal-tools").click()
-    dialog.get_by_role("button", name="Edit", exact=True).click()
-    dialog.get_by_label("Upstream URL").fill(other + "/no-token")
-    dialog.get_by_role("button", name="Save", exact=True).click()
-    expect(dialog).to_have_count(0)
-    changed = request(listen, "GET", "/console/api/v1/mcps/literal-tools")
     assert model_requires_key and provider_requires_key
-    assert changed["has_api_key"] is False
-    assert changed["allowed_tools"] == names
     nav.get_by_role("link", name="Logs").click()
 
 
@@ -292,45 +272,46 @@ def exercise(directory, upstream, browser):
         wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
         page = console_page(browser)
         errors = []
+        mcp_reads = []
         page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda req: mcp_reads.append(req.url) if "/console/api/v1/mcps" in req.url else None)
         page.goto(origin + "/console/")
         expect(page.get_by_role("heading", name="Connect to OpenLynx")).to_be_visible()
         expect(page.get_by_text("No requests yet")).to_be_visible()
         expect(page.locator(".stats div").filter(has_text="Reported tokens").locator("dd")).to_have_text("—")
         expect(page.get_by_text(origin + "/v1", exact=True)).to_be_visible()
+        verify_launch_navigation(page, origin)
         url = f"http://127.0.0.1:{upstream.server_port}"
         key = configure_llm(page, listen, url)
         verify_catalog_refresh(page, listen)
-        configure_mcp(page, listen, key, url)
+        request(listen, "POST", "/console/api/v1/mcps", {"id": "files", "url": url + "/tools",
+                "api_key": UPSTREAM, "allowed_tools": ["broken"]}, expect=201)
         request(listen, "POST", "/v1/chat/completions", {"model": PUBLIC_MODEL,
                 "messages": [{"role": "user", "content": "private-usage-fixture"}]}, key=key)
-        mcp(listen, key, "tools/call", "broken")
+        assert mcp(listen, key, "tools/call", "broken")["result"]["isError"]
+        assert request(listen, "GET", "/console/api/v1/logs?kind=mcp")[0]["service"] == "files"
+        page.get_by_role("navigation", name="Navigation").get_by_role("link", name="Overview").click()
         page.get_by_role("button", name="Refresh", exact=True).click()
         expect(page.get_by_role("button", name=PUBLIC_MODEL, exact=True)).to_be_visible()
-        page.get_by_role("button", name="MCP Gateway", exact=True).click()
-        expect(page.get_by_text(origin + "/mcp/files", exact=True)).to_be_visible()
+        expect(page.get_by_role("main")).not_to_contain_text("MCP")
+        expect(page.get_by_role("button", name="files", exact=True)).to_have_count(0)
+        expect(page.locator(".stats div").filter(has=page.get_by_text("Requests", exact=True)).locator("dd")).to_have_text("1")
         page.get_by_role("button", name=PUBLIC_MODEL, exact=True).click()
         detail = page.get_by_role("dialog")
         expect(detail).to_contain_text(PUBLIC_MODEL)
         expect(detail.get_by_text("6", exact=True)).to_be_visible()
         page.keyboard.press("Escape")
         page.get_by_role("link", name="View logs").click()
-        page.get_by_role("navigation", name="Type").get_by_role("link", name="MCP", exact=True).click()
-        expect(page).to_have_url(origin + "/console/logs?kind=mcp")
-        page.reload()
-        expect(page.get_by_role("columnheader", name="Method", exact=True)).to_be_visible()
-        expect(page.get_by_text(PUBLIC_MODEL, exact=True)).to_have_count(0)
-        page.get_by_role("row").filter(has_text="broken").get_by_role("button", name="files", exact=True).click()
-        expect(detail).to_contain_text("Tool error")
-        expect(detail.get_by_text("200", exact=True)).to_be_visible()
-        expect(detail.get_by_text("broken", exact=True)).to_be_visible()
-        page.keyboard.press("Escape")
+        page.goto(origin + "/console/logs?kind=mcp")
+        expect(page.get_by_role("button", name=PUBLIC_MODEL, exact=True)).to_be_visible()
+        expect(page.get_by_role("main")).not_to_contain_text("MCP")
+        expect(page.get_by_role("button", name="files", exact=True)).to_have_count(0)
         # Cross the real cursor boundary. The oldest model request must still be reachable.
         for i in range(51):
             message = "zero-usage-fixture" if i == 50 else "usage-omitted"
             request(listen, "POST", "/v1/chat/completions", {"model": PUBLIC_MODEL,
                     "messages": [{"role": "user", "content": message}]}, key=key)
-        page.get_by_role("link", name="LLM", exact=True).click()
+        page.get_by_role("button", name="Refresh", exact=True).click()
         rows = page.locator("tbody tr")
         expect(rows).to_have_count(50)
         rows.first.get_by_role("button").click()
@@ -352,11 +333,13 @@ def exercise(directory, upstream, browser):
         page.get_by_role("button", name="Retry", exact=True).click()
         expect(rows.first).to_be_visible()
         manage_client_keys(page, listen)
-        verify_destination_edits(page, listen, url)
+        verify_destination_edits(page, url)
         page.get_by_role("button", name="中文", exact=True).click()
         page.set_viewport_size({"width": 390, "height": 844})
         expect(page.get_by_role("heading", name="请求日志")).to_be_visible()
         page.get_by_role("button", name="导航").click()
+        expect(page.get_by_role("navigation", name="导航").get_by_role("link")).to_have_text(
+            ["概览", "模型", "密钥", "日志", "设置"])
         expect(page.get_by_role("link", name="日志", exact=True)).to_be_focused()
         page.keyboard.press("Escape")
         expect(page.get_by_role("button", name="导航")).to_be_focused()
@@ -370,6 +353,7 @@ def exercise(directory, upstream, browser):
         default_row.get_by_role("button", name="复制密钥").click()
         expect(default_row.get_by_role("button", name="已复制")).to_be_visible()
         assert page.evaluate("window.copiedText") == key
+        assert not mcp_reads, mcp_reads
         assert not errors, errors
         page.close()
         return key
@@ -391,7 +375,7 @@ def verify_retention(directory, browser, default_key):
         assert copy_key(page, "default") == default_key
         page.get_by_role("link", name="Logs", exact=True).click()
         expect(page.get_by_role("button", name="aged-ui-request")).to_be_visible()
-        before = request(listen, "GET", "/console/api/v1/logs/summary")["requests"]
+        before = request(listen, "GET", "/console/api/v1/logs/summary?kind=llm")["requests"]
         page.get_by_role("link", name="Settings", exact=True).click()
         page.reload()
         days = page.get_by_label("Retention (days)")
