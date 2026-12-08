@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := build
-.PHONY: console openlynx-console openlynx build fmt fmt-check check test smoke release-check clean help
+.PHONY: console openlynx-console openlynx build fmt fmt-check acceptance-deps check test smoke release-check clean help
 
 PNPM ?= pnpm
 PYTHON ?= python3
@@ -22,24 +22,39 @@ fmt:
 fmt-check:
 	cargo fmt --all -- --check
 
-check: fmt-check console
+acceptance-deps:
+	$(PNPM) -C tests/acceptance install --frozen-lockfile
+
+check: fmt-check console acceptance-deps
 	$(PNPM) -C console lint
+	$(PNPM) -C tests/acceptance check
 	cargo check --locked --workspace --all-targets
 
 test: console
 	cargo test --locked --workspace
 
 ifeq ($(origin OPENLYNX_BINARY),undefined)
-OPENLYNX_BINARY := $(abspath $(or $(CARGO_TARGET_DIR),target)/release/openlynx)
+smoke: export OPENLYNX_BINARY := $(abspath $(or $(CARGO_TARGET_DIR),target)/release/openlynx)
 smoke: build
-endif
+else
 export OPENLYNX_BINARY
+endif
 
-smoke:
-	$(PYTHON) tests/openlynx_yaml_smoke.py
-	$(PYTHON) tests/openlynx_sqlite_smoke.py
-	$(PYTHON) tests/openlynx_mcp_smoke.py
-	$(PYTHON) tests/openlynx_protocol_replay.py
+ifneq ($(OS),Windows_NT)
+ifeq ($(UNIX_CLI_TEST),)
+smoke: console
+endif
+endif
+
+smoke: acceptance-deps
+	$(PNPM) -C tests/acceptance test
+ifneq ($(OS),Windows_NT)
+ifeq ($(UNIX_CLI_TEST),)
+	cargo test --locked -p openlynx --test cli_unix
+else
+	"$(UNIX_CLI_TEST)"
+endif
+endif
 	$(PYTHON) tests/openlynx_console_cli.py
 	$(PYTHON) tests/openlynx_console_smoke.py
 

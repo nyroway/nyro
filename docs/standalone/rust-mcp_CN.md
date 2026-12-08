@@ -23,7 +23,7 @@ keys:
 
 `allowed_tools` 至少包含一个工具名，每项须唯一且精确匹配。列表仅返回获准工具。调用未获准的工具时，网关在联系上游前返回 HTTP 403。
 
-YAML 的 `keys` 省略或为空时，后台运行可设置 `OPENLYNX_CLIENT_KEY`，交互启动可复制终端显示的临时密钥，供本次运行使用。SQLite 模式可在控制台的密钥页复制客户端密钥。[个人网关验收用例](../../tests/openlynx_mcp_smoke.py)
+YAML 的 `keys` 省略或为空时，后台运行可设置 `OPENLYNX_CLIENT_KEY`，交互启动可复制终端显示的临时密钥，供本次运行使用。SQLite 模式可在控制台的密钥页复制客户端密钥。[个人网关验收用例](../../tests/acceptance/mcp.tools.test.ts)
 
 ## 连接客户端
 
