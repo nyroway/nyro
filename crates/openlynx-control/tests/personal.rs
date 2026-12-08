@@ -36,6 +36,11 @@ async fn default_key_survives_restart_under_exclusive_ownership() {
         tables,
         ["keys", "logs", "mcps", "models", "providers", "settings"]
     );
+    let application_id: i64 = sqlx::query_scalar("PRAGMA application_id")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(application_id, 0x4f4c5958);
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut db)
         .await
