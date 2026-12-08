@@ -1,4 +1,6 @@
 """Exercise YAML and quick model startup through the real CLI with one local upstream."""
+from contextlib import closing
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import json
 import os
@@ -9,6 +11,32 @@ import subprocess
 import tempfile
 
 from openlynx_smoke import BINARY, gateway_environment, local_upstream, port, process, request, request_http, wait
+
+
+CHAT = {
+    "chat-completions": {"path": "/v1/chat/completions"},
+    "responses": {"path": "/v1/responses"},
+    "messages": {"path": "/v1/messages"},
+    "generate-content": {"path": "/v1beta/models/{model}:generateContent",
+                         "stream": "/v1beta/models/{model}:streamGenerateContent"},
+}
+EMBEDDING = {"embeddings": {"path": "/v1/embeddings"}}
+
+
+def read_index(listen):
+    with closing(HTTPConnection("127.0.0.1", listen, timeout=8)) as connection:
+        connection.request("GET", "/")
+        get = connection.getresponse()
+        body = get.read()
+        connection.request("HEAD", "/")
+        head = connection.getresponse()
+        for response in (get, head):
+            assert response.status == 200, response.status
+            assert response.getheader("Content-Type") == "application/json"
+            assert response.getheader("Cache-Control") == "no-store", "endpoint index could outlive its startup mode"
+            assert response.getheader("Content-Length") == str(len(body))
+        assert head.read() == b""
+        return json.loads(body)
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -54,22 +82,42 @@ def read_terminal(fd):
     return bytes(output)
 
 
-def check_terminal_key(root, args, env, stream, previous, fixed_key=None):
+def check_terminal_key(root, args, env, stream, previous, fixed_key=None, endpoints=None, services=()):
     master, slave = os.openpty()
     name = f"terminal-{stream}"
-    listen = port()
+    output = bytearray()
+    if endpoints is None:
+        endpoints = {"models": "/v1/models", "chat": CHAT}
+
+    def read_address():
+        output.extend(read_terminal(master))
+        return re.search(rb"^Endpoint index: http://127\.0\.0\.1:(\d+)/\r?$", output, re.MULTILINE)
+
     try:
-        with process(root, name, *args, "--listen", f"127.0.0.1:{listen}", env={**env, "RUST_LOG": "off"},
+        with process(root, name, *args, "--listen", "127.0.0.1:0", env={**env, "RUST_LOG": "off"},
                      **{stream: slave}) as child:
+            wait(read_address, child)
+            listen = int(read_address().group(1))
             wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
-            output = read_terminal(master)
+            output.extend(read_terminal(master))
+            origin = f"http://127.0.0.1:{listen}"
+            assert request(listen, "GET", "/") == {"origin": env.get("OPENLYNX_PUBLIC_ORIGIN", origin),
+                                                  "endpoints": endpoints}
+            lines = output.decode().splitlines()
+            urls = [line.split()[-1] for line in lines if origin in line]
+            paths = ["/", "/v1", "/v1/models"]
+            paths += [p for group in ("chat", "embedding") for route in endpoints.get(group, {}).values()
+                      for p in route.values()]
+            paths += ["/mcp/" + service for service in services]
+            assert sorted(urls) == sorted(origin + path for path in paths), "incomplete or duplicate terminal endpoints"
+            keys = re.findall(rb"^Temporary client key: (sk-[0-9a-f]{64})\r?$", output, re.MULTILINE)
             if fixed_key is None:
-                match = re.fullmatch(rb"Temporary client key: (sk-[0-9a-f]{64})\r?\n", output)
-                assert match, "expected one temporary key on the terminal"
-                key = match.group(1).decode()
+                assert len(keys) == 1, "expected one temporary key on the terminal"
+                key = keys[0].decode()
             else:
-                assert not output, "configured credentials must stay off the terminal"
+                assert not keys and fixed_key.encode() not in output
                 key = fixed_key
+            assert b"upstream-test-secret" not in output
             request(listen, "GET", "/v1/models", key=key)
             request(listen, "GET", "/v1/models", key=previous, expect=401)
         assert not read_terminal(master)
@@ -112,6 +160,13 @@ def main():
             body = {"model": model, "messages": [{"role": "user", "content": "Hello"}]}
             with process(root, name, *args, "--listen", f"127.0.0.1:{listen}", env=background_env) as child:
                 wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+                assert read_index(listen) == {
+                    "origin": f"http://127.0.0.1:{listen}",
+                    "endpoints": {"models": "/v1/models", "chat": CHAT},
+                }
+                advertised = request(listen, "GET", "/", headers={"Host": "gateway.test:8900",
+                                     "X-Forwarded-Proto": "https", "X-Forwarded-Host": "other.test"})
+                assert advertised["origin"] == "http://gateway.test:8900"
                 client = configured_key or env_key
                 for key in (None, "wrong-key", "upstream-test-secret", env_key if configured_key else "client-test-secret"):
                     request(listen, "GET", "/v1/models", key=key, expect=401)
@@ -128,6 +183,7 @@ def main():
                 config.write_text(yaml)
             log = (root / f"{name}.log").read_text()
             assert all(key not in log for key in (env_key, "client-test-secret", "upstream-test-secret"))
+            assert "Endpoint index:" not in log
         for provider, model, variable in [
             ("deepseek", "deepseek-flash", "DEEPSEEK_API_KEY"),
             ("openai", "text-embedding-3-small", "OPENAI_API_KEY"),
@@ -139,6 +195,10 @@ def main():
             with process(root, provider, "--model", f"{provider}/{model}", "--listen", f"127.0.0.1:{listen}",
                          env={**background_env, variable: "catalog-test-key"}) as child:
                 wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+                if provider == "openrouter":
+                    assert request(listen, "GET", "/")["endpoints"] == {
+                        "models": "/v1/models", "chat": CHAT, "embedding": EMBEDDING,
+                    }
                 models = request(listen, "GET", "/v1/models", key=env_key)
                 assert [(m["id"], m["owned_by"]) for m in models["data"]] == [(model, "OpenLynx")]
         yaml_args = ["--config", str(config)]
@@ -148,6 +208,19 @@ def main():
             second = check_terminal_key(root, model_args, env, "stdout", first)
             check_terminal_key(root, yaml_args, env, "stderr", second)
             check_terminal_key(root, yaml_args, background_env, "stderr", first, fixed_key=env_key)
+            mixed = root / "vectors-and-tools.yaml"
+            mixed.write_text(f"""models:
+  - {{ id: vector-a, api_base: http://127.0.0.1:{upstream.server_port}/v1/embeddings, api_key: env.OPENLYNX_SMOKE_UPSTREAM_KEY }}
+  - {{ id: vector-b, api_base: http://127.0.0.1:{upstream.server_port}/v1/embeddings, api_key: env.OPENLYNX_SMOKE_UPSTREAM_KEY }}
+mcps:
+  - {{ id: docs, url: http://127.0.0.1:{upstream.server_port}/tools, allowed_tools: [read] }}
+keys: [{{ id: local, key: env.OPENLYNX_SMOKE_CLIENT_KEY }}]
+""")
+            check_terminal_key(root, ["--config", str(mixed)], {**env, "OPENLYNX_PUBLIC_ORIGIN": "https://gw.test:8443"},
+                               "stderr", first, fixed_key="client-test-secret", services=["docs"], endpoints={
+                                   "models": "/v1/models", "embedding": EMBEDDING,
+                                   "mcp": "/mcp/{id}",
+                               })
         data_dir = profile / ".openlynx"
         assert not data_dir.exists()
         data_dir.mkdir(mode=0o700)

@@ -275,7 +275,8 @@ def exercise(directory, upstream, browser):
         mcp_reads = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.on("request", lambda req: mcp_reads.append(req.url) if "/console/api/v1/mcps" in req.url else None)
-        page.goto(origin + "/console/")
+        page.goto(origin + "/")
+        expect(page).to_have_url(origin + "/console/")
         expect(page.get_by_role("heading", name="Connect to OpenLynx")).to_be_visible()
         expect(page.get_by_text("No requests yet")).to_be_visible()
         expect(page.locator(".stats div").filter(has_text="Reported tokens").locator("dd")).to_have_text("—")

@@ -35,7 +35,20 @@ class ConsoleAssets(HTMLParser):
             self.styles.append(attrs["href"])
 
 
+def check_console_redirect(listen):
+    for method in ("GET", "HEAD"):
+        with closing(HTTPConnection("127.0.0.1", listen, timeout=8)) as connection:
+            connection.request(method, "/")
+            response = connection.getresponse()
+            assert response.status == 307, (method, response.status)
+            assert response.getheader("Location") == "/console/"
+            assert response.getheader("Cache-Control") == "no-store"
+            assert response.read() == b""
+    assert request_http(listen, "GET", "/", headers={"Host": "foreign.invalid"})[0] == 403
+
+
 def check_console(listen):
+    check_console_redirect(listen)
     status, mime, page = request_http(listen, "GET", "/console/")
     assert (status, mime.split(";")[0]) == (200, "text/html"), (status, mime)
     assets = ConsoleAssets()
@@ -96,6 +109,7 @@ def exercise_password(root):
             results = [attempt.result() for attempt in first_writes]
         assert results.count(None) == 1 and any(r and r["error"]["code"] == "login_required" for r in results)
         assert api("GET", "session") == {"password_set": True, "authenticated": False}
+        check_console_redirect(listen)
         for method, resource, body in [
                 ("GET", "models", None), ("GET", "version", None), ("GET", "logs/summary", None), ("GET", "provider-catalog", None),
                 ("POST", "provider-catalog/refresh", None),

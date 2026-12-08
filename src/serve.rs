@@ -1,11 +1,13 @@
 //! Startup and graceful shutdown for the personal gateway.
+mod endpoints;
+
 use crate::{bootstrap, client_key, http, personal, shutdown_signal};
 use anyhow::Context;
 use clap::{ArgGroup, Args};
 use openlynx_config::gateway::{Config, MAX_CONFIG_BYTES};
 use openlynx_kernel::{Candidate, Host};
 use std::{
-    io::Read,
+    io::{self, IsTerminal, Read, Write},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::Arc,
@@ -16,7 +18,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["config", "model", "database"])))]
 #[command(
-    after_help = "With --config or --model, use YAML keys or set OPENLYNX_CLIENT_KEY for unattended use. Otherwise a terminal displays a temporary client key for this run."
+    after_help = "With --config or --model, the terminal displays the gateway endpoints. Use YAML keys or set OPENLYNX_CLIENT_KEY for unattended use. Otherwise a terminal displays a temporary client key for this run."
 )]
 pub(crate) struct Options {
     /// Read a personal gateway YAML file once and serve its models and MCP services.
@@ -81,8 +83,11 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
     let address = tcp.local_addr()?;
     let mut router = http::router(host.clone(), tracker.clone());
     let console = if let Some(config) = config {
+        let mut terminal = startup_terminal();
         let mut temporary_key = None;
-        let compiled = config.compile(|| client_key::default_key(&mut temporary_key))?;
+        let compiled =
+            config.compile(|| client_key::default_key(&mut temporary_key, terminal.is_some()))?;
+        let directory = endpoints::Directory::new(&compiled, address)?;
         bootstrap::activate(
             &host,
             Candidate {
@@ -93,9 +98,15 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
             },
         )
         .await?;
-        if let Some(key) = temporary_key {
-            key.display()?;
+        if let Some(out) = terminal.as_mut() {
+            directory.write_terminal(out)?;
+            if let Some(key) = temporary_key {
+                writeln!(out, "Temporary client key: {key}")
+                    .context("Could not display the temporary client key")?;
+            }
+            out.flush()?;
         }
+        router = directory.mount(router);
         None
     } else {
         let path = match options.database {
@@ -149,6 +160,16 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
         .context("Gateway listener failed")?;
     tracked.context("Response cleanup did not finish")?;
     Ok(())
+}
+
+fn startup_terminal() -> Option<Box<dyn Write + Send>> {
+    if io::stderr().is_terminal() {
+        Some(Box::new(io::stderr()))
+    } else if io::stdout().is_terminal() {
+        Some(Box::new(io::stdout()))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
