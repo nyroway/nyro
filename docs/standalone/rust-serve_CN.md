@@ -128,6 +128,26 @@ openlynx --model my-chat --api-base https://llm.example.com/v1/messages
 
 `serve` 子命令可以省略。个人模式的 `--model`、`--config` 和 `--database` 互斥。`--model` 与 `--config` 都只提供网关，控制台路径返回 404。完整启动参数见 `openlynx serve --help`。
 
+## 查看客户端接入地址
+
+在本机访问 SQLite 模式的 `/` 会临时跳转（307）到 `/console/`，并沿用控制台登录流程。使用 `--config` 或 `--model` 时，`GET /` 返回公开的 JSON 端点目录。三种模式都支持 `HEAD /`，其状态码和响应头与 `GET /` 一致，响应体为空。
+
+例如，YAML 只配置一个自定义向量端点并使用默认监听地址时，首页会显示以下目录。
+
+```json
+{
+  "origin": "http://127.0.0.1:19530",
+  "endpoints": {
+    "models": "/v1/models",
+    "embedding": { "embeddings": { "path": "/v1/embeddings" } }
+  }
+}
+```
+
+将路径拼接到 `origin` 即可得到完整请求 URL。OpenAI SDK 的基础地址填 `<origin>/v1`。目录按当前配置可路由的用途展示协议。对于 Gemini 聊天，`generate-content.stream` 是独立的流式路径，可以直接请求，也可以附加 `?alt=sse`。YAML 配置了 MCP 服务时，目录会列出 `/mcp/{id}`。调用模型或 MCP API 均需客户端密钥。
+
+交互终端在启动时显示一次完整的本机接入地址，包括实际端口和各 MCP 服务的具体路径。监听通配地址时显示对应 IP 版本的回环地址。通过 HTTPS 反向代理部署时，可为网关进程设置 `OPENLYNX_PUBLIC_ORIGIN=https://gateway.example.com`，供 JSON 目录显示对外地址。该值由协议、主机和可选端口组成。默认使用 HTTP 和本次请求的主机与端口，客户端传入的转发头不参与计算。
+
 ## 内置厂商
 
 YAML 和 `--model` 共用离线目录，第一个斜线前是厂商 ID。例如，运行 `openlynx --model openrouter/openai/gpt-4.1-mini` 后，客户端填写 `openai/gpt-4.1-mini`，OpenRouter 收到的模型名也相同。

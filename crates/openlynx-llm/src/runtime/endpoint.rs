@@ -7,6 +7,17 @@ use crate::{
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use serde_json::Value;
 
+/// Canonical public inference and discovery paths, shared with endpoint discovery.
+pub mod paths {
+    pub const MODELS: &str = "/v1/models";
+    pub const CHAT_COMPLETIONS: &str = "/v1/chat/completions";
+    pub const RESPONSES: &str = "/v1/responses";
+    pub const MESSAGES: &str = "/v1/messages";
+    pub const EMBEDDINGS: &str = "/v1/embeddings";
+    pub const GENERATE_CONTENT: &str = "/v1beta/models/{model}:generateContent";
+    pub const STREAM_GENERATE_CONTENT: &str = "/v1beta/models/{model}:streamGenerateContent";
+}
+
 pub(super) struct Endpoint {
     pub kind: ProviderKind,
     pub format: ChatFormat,
@@ -25,11 +36,11 @@ pub(super) enum Route {
 impl Route {
     pub(super) fn identify(path: &str) -> Self {
         match path {
-            "/v1/models" => Self::Models,
-            "/v1/chat/completions" => Self::Inference(ChatFormat::OpenAiChat, Workload::Chat),
-            "/v1/responses" => Self::Inference(ChatFormat::OpenAiResponses, Workload::Chat),
-            "/v1/embeddings" => Self::Inference(ChatFormat::OpenAiChat, Workload::Embedding),
-            "/v1/messages" => Self::Inference(ChatFormat::Anthropic, Workload::Chat),
+            paths::MODELS => Self::Models,
+            paths::CHAT_COMPLETIONS => Self::Inference(ChatFormat::OpenAiChat, Workload::Chat),
+            paths::RESPONSES => Self::Inference(ChatFormat::OpenAiResponses, Workload::Chat),
+            paths::EMBEDDINGS => Self::Inference(ChatFormat::OpenAiChat, Workload::Embedding),
+            paths::MESSAGES => Self::Inference(ChatFormat::Anthropic, Workload::Chat),
             path if path.starts_with("/v1beta/models/") || path.starts_with("/v1/models/") => {
                 Self::Inference(ChatFormat::Gemini, Workload::Chat)
             }

@@ -8,11 +8,11 @@ OpenLynx is a self-hosted LLM and MCP gateway for developers. One executable ser
 
 | Command | Use it for |
 |---|---|
-| `openlynx` | Manage the gateway in a browser. Open `http://127.0.0.1:19530/console/`. Changes are saved in `~/.openlynx/openlynx.db` and take effect immediately. |
+| `openlynx` | Open `http://127.0.0.1:19530/` to enter the local console. Changes are saved in `~/.openlynx/openlynx.db` and take effect immediately. |
 | `openlynx --config gateway.yaml` | Serve the models and MCP tools declared in a file. Restart to read changes. |
 | `openlynx --model openrouter/openrouter/free` | Try a single model. Set `OPENROUTER_API_KEY` first. Clients request `openrouter/free`. |
 
-`openlynx serve` accepts the same options. In SQLite mode, open **Keys → Copy key** to obtain the default client key.
+`openlynx serve` accepts the same options. In SQLite mode, open **Keys → Copy key** to obtain the default client key. With `--config` or `--model`, open the same root URL for a JSON index of the configured endpoints. Interactive startup also prints their local URLs.
 
 With `--model` or `--config`, the gateway prints a temporary client key once in the terminal unless you supply one. It expires when the process exits. For unattended use, set `OPENLYNX_CLIENT_KEY` or declare `keys` in YAML. A nonempty YAML key list takes precedence. Your provider uses its own upstream credential.
 

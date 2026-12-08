@@ -28,6 +28,7 @@ use crate::{
 pub use crate::router::RoutingRegistry;
 
 mod endpoint;
+pub use endpoint::paths;
 mod native;
 use native::Input;
 mod response;

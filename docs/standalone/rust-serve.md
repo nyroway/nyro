@@ -128,6 +128,26 @@ Quick mode reads the upstream credential from the provider's declared environmen
 
 The `serve` subcommand is optional. The personal `--model`, `--config`, and `--database` options are mutually exclusive. Both `--model` and `--config` serve only the gateway and return 404 for console paths. Use `openlynx serve --help` for all startup options.
 
+## Find the client endpoints
+
+In SQLite mode, opening `/` locally returns a temporary redirect (307) to `/console/` and uses the console's normal login flow. With `--config` or `--model`, `GET /` returns a public JSON index. `HEAD /` returns the same status and headers with an empty body in all three modes.
+
+For example, a YAML file with a custom embedding endpoint produces this index on the default listener.
+
+```json
+{
+  "origin": "http://127.0.0.1:19530",
+  "endpoints": {
+    "models": "/v1/models",
+    "embedding": { "embeddings": { "path": "/v1/embeddings" } }
+  }
+}
+```
+
+Append a path to `origin` for a full request URL. An OpenAI SDK uses `<origin>/v1` as its base URL. The index groups protocols by the workloads the configuration can route. For Gemini chat, `generate-content.stream` holds the separate streaming path. Clients can append `?alt=sse` or use the path directly. YAML with MCP services also lists `/mcp/{id}`. Calling the model or MCP APIs requires a client key.
+
+Interactive startup prints complete local endpoint URLs once, including the actual port and the configured MCP service paths. A wildcard listener displays the loopback address for its IP family. For an HTTPS reverse proxy, set `OPENLYNX_PUBLIC_ORIGIN=https://gateway.example.com` on the gateway process to advertise its external origin in the JSON. Use a scheme, host and optional port. By default the gateway uses HTTP and the request authority. Client-supplied forwarding headers do not determine the origin.
+
 ## Built-in providers
 
 YAML and `--model` use the same offline catalog. The provider ID comes before the first slash. For example, `openlynx --model openrouter/openai/gpt-4.1-mini` exposes `openai/gpt-4.1-mini` to clients and sends that same ID to OpenRouter.

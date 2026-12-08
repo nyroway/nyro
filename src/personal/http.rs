@@ -7,7 +7,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, Uri, header, uri::Authority},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post, put},
 };
 use openlynx_config::gateway::MAX_CONFIG_BYTES;
@@ -248,12 +248,11 @@ pub(crate) fn mount(gateway: Router, console: Arc<Console>) -> Router {
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(DefaultBodyLimit::max(MAX_CONFIG_BYTES))
         .with_state(console);
-    let console = super::web::routes()
-        .nest("/api/v1", api)
-        .layer(middleware::from_fn(local_only));
-    gateway
-        .layer(axum::Extension(recorder))
-        .nest_service("/console", console)
+    let local = Router::new()
+        .route("/", get(|| async { Redirect::temporary("/console/") }))
+        .nest_service("/console", super::web::routes().nest("/api/v1", api))
+        .route_layer(middleware::from_fn(local_only));
+    gateway.layer(axum::Extension(recorder)).merge(local)
 }
 
 fn loopback(ip: IpAddr) -> bool {

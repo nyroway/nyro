@@ -56,6 +56,7 @@ def main():
         config.write_text(mcps_yaml)
         with process(root, "environment-key", *args, env=environment) as child:
             wait(lambda: request_http(listen, "GET", "/readyz")[0] == 200, child)
+            assert request(listen, "GET", "/")["endpoints"] == {"mcp": "/mcp/{id}"}
             assert mcp(listen, key=env_key)[0] == 200
             assert mcp(listen, key=None)[0] == 401
             assert request(listen, "GET", "/v1/models", key=env_key)["data"] == []
