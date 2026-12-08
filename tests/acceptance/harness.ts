@@ -9,9 +9,9 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
-export const binary = resolve(process.env.OPENLYNX_BINARY ?? fileURLToPath(
-  new URL(process.platform === 'win32' ? '../../target/debug/openlynx.exe' : '../../target/debug/openlynx', import.meta.url),
-));
+const repository = fileURLToPath(new URL('../../', import.meta.url));
+const debugBinary = process.platform === 'win32' ? 'target/debug/openlynx.exe' : 'target/debug/openlynx';
+export const binary = resolve(repository, process.env.OPENLYNX_BINARY ?? debugBinary);
 export const UPSTREAM = 'mcp-upstream-sensitive-marker';
 export const RESULT = 'mcp-tool-result-sensitive-marker';
 export const REVISION = '2026-07-28';
@@ -39,23 +39,24 @@ export async function withGateway<T>(dir: string, name: string, args: string[], 
   const log = await open(path, 'w');
   try {
     const child = spawn(binary, args, { env: gatewayEnvironment(dir, env), stdio: ['ignore', log.fd, log.fd] });
-    const closed = once(child, 'close');
+    const closed = new Promise<void>(done => child.once('close', () => done()));
+    await once(child, 'spawn');
     try {
-      return await Promise.race([run(), closed.then(async ([code, signal]) => {
-        throw new Error(`${name} exited early (${code ?? signal}): ${await readFile(path, 'utf8')}`);
-      })]);
+      return await run();
     } finally {
-      if (child.exitCode === null && child.signalCode === null && child.pid !== undefined) {
+      const running = child.exitCode === null && child.signalCode === null;
+      if (running) {
         child.kill('SIGTERM');
-        const timeout = setTimeout(() => child.kill('SIGKILL'), 12_000);
-        try {
-          const [code, signal] = await closed;
-          if (process.platform !== 'win32' || signal !== 'SIGTERM') {
-            assert.equal(code, 0, `${name} failed to drain (${code ?? signal}): ${await readFile(path, 'utf8')}`);
-          }
-        } finally {
-          clearTimeout(timeout);
+      }
+      let timedOut = false;
+      const timeout = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, 12_000);
+      try {
+        await closed;
+        if (!running || timedOut || (process.platform !== 'win32' && child.exitCode !== 0)) {
+          throw new Error(`${name} exited ${child.exitCode ?? child.signalCode}: ${await readFile(path, 'utf8')}`);
         }
+      } finally {
+        clearTimeout(timeout);
       }
     }
   } finally {
@@ -127,24 +128,25 @@ export function mcp(port: number, key: string | undefined, method = 'tools/list'
 type Handler = (req: IncomingMessage, res: ServerResponse, body: any) => void | Promise<void>;
 
 export async function withUpstream<T>(handle: Handler, run: (url: string) => Promise<T>) {
-  const failure = Promise.withResolvers<never>();
+  let failure: Error | undefined;
   const server = http.createServer(async (req, res) => {
     try {
       assert.equal(req.method, 'POST');
       await handle(req, res, JSON.parse((await readBody(req)).toString()));
     } catch (error) {
+      failure ??= error instanceof Error ? error : new Error(String(error));
       res.destroy();
-      failure.reject(error);
     }
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
-    return await Promise.race([run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`), failure.promise]);
+    return await run(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
   } finally {
     const closing = new Promise<void>((done, fail) => server.close(err => err ? fail(err) : done()));
     server.closeAllConnections();
     await closing;
+    if (failure) throw failure;
   }
 }
 

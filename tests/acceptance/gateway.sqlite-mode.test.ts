@@ -83,7 +83,7 @@ async function checkConsole(port: number) {
   const styles = assetUrls(html, /<link\b(?=[^>]*\brel\s*=\s*["']stylesheet["'])[^>]*>/gi, /\bhref\s*=\s*["']([^"']+)["']/i);
   assert.ok(scripts.length && styles.length, "console requires a module script and a stylesheet");
 
-  const version = execFileSync(binary, ["--version"], { encoding: "utf8" }).trim().split(/\s+/)[1];
+  const version = execFileSync(binary, ["--version"], { encoding: "utf8", timeout: 15_000 }).trim().split(/\s+/)[1];
   assert.deepEqual(await request(port, "GET", apiPrefix + "version"), { version });
   for (const url of [...scripts, ...styles]) {
     assert.ok(url.startsWith("/console/assets/"), url);
@@ -215,7 +215,7 @@ test("console password and sessions survive, expire and clear across SQLite rest
       assert.deepEqual(await admin("GET", "session"), openSession);
       await admin("PUT", "password", { new_password: "offline-recovery-fixture" }, { expect: 204 });
     });
-    execFileSync(binary, ["console", "passwd", "--clear", "--database", database]);
+    execFileSync(binary, ["console", "passwd", "--clear", "--database", database], { timeout: 15_000 });
     await gateway("password-cleared", args, async () => {
       assert.deepEqual(await admin("GET", "session", undefined, { cookie: last }), openSession);
       assert.equal((await reveal("default")).key, client);

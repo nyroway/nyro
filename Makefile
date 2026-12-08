@@ -2,7 +2,6 @@
 .PHONY: console openlynx-console openlynx build fmt fmt-check acceptance-deps check test smoke release-check clean help
 
 PNPM ?= pnpm
-PYTHON ?= python3
 
 console:
 	$(PNPM) -C console install --frozen-lockfile
@@ -34,7 +33,7 @@ test: console
 	cargo test --locked --workspace
 
 ifeq ($(origin OPENLYNX_BINARY),undefined)
-smoke: export OPENLYNX_BINARY := $(abspath $(or $(CARGO_TARGET_DIR),target)/release/openlynx)
+smoke: export OPENLYNX_BINARY := $(or $(CARGO_TARGET_DIR),target)/release/openlynx
 smoke: build
 else
 export OPENLYNX_BINARY
@@ -55,8 +54,7 @@ else
 	"$(UNIX_CLI_TEST)"
 endif
 endif
-	$(PYTHON) tests/openlynx_console_cli.py
-	$(PYTHON) tests/openlynx_console_smoke.py
+	$(PNPM) -C tests/acceptance test:browser
 
 release-check: check test build smoke
 

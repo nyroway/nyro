@@ -32,11 +32,8 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Install browser test dependencies
         run: |
-          python3 -m pip install -r requirements-dev.txt
-          python3 -m playwright install --with-deps --only-shell chromium
+          make acceptance-deps
+          pnpm -C tests/acceptance exec playwright install --with-deps --only-shell chromium
       - run: make release-check
