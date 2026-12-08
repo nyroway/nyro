@@ -29,6 +29,7 @@ On Linux CI, add `--with-deps` to the Playwright install command to install the 
 | `acceptance/llm.protocol-replay.test.ts` | Native JSON/SSE recordings and cross-protocol requests through a real gateway |
 | `cli_unix.rs` | Terminal output selection, hidden password prompts and non-UTF-8 client keys on Unix |
 | `acceptance/console.passwd.test.ts` | Offline password clearing, database selection and exclusive ownership |
+| `acceptance/release.install.test.ts` | An interrupted piped Unix install leaves the destination untouched |
 | `acceptance/browser/console.workflows.spec.ts` | Browser workflows for managing resources, credentials, settings, login and logs |
 
 The replay suite exercises 37 native recordings. The separate conversion matrix sends OpenAI Chat Completions, OpenAI Responses, Anthropic Messages and Gemini generateContent through each of the four upstream protocols, once with JSON and once with SSE. This covers 32 client/upstream/response combinations. [Replay fixtures](../../tests/fixtures)

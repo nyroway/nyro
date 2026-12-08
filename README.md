@@ -10,7 +10,7 @@ OpenLynx is a self-hosted LLM and MCP gateway for developers. One executable ser
 |---|---|
 | `openlynx` | Open `http://127.0.0.1:19530/` to enter the local console. Changes are saved in `~/.openlynx/openlynx.db` and take effect immediately. |
 | `openlynx --config gateway.yaml` | Serve the models and MCP tools declared in a file. Restart to read changes. |
-| `openlynx --model openrouter/openrouter/free` | Try a single model. Set `OPENROUTER_API_KEY` first. Clients request `openrouter/free`. |
+| `openlynx --model deepseek/deepseek-flash` | Try a single model. Set `DEEPSEEK_API_KEY` first. Clients request `deepseek-flash`. |
 
 `openlynx serve` accepts the same options. In SQLite mode, open **Keys → Copy key** to obtain the default client key. With `--config` or `--model`, open the same root URL for a JSON index of the configured endpoints. Interactive startup also prints their local URLs.
 
@@ -36,9 +36,23 @@ Start with `openlynx --config gateway.yaml`. Point an LLM client at `http://127.
 
 ## Installation
 
-OpenLynx releases contain standalone macOS, Linux and Windows binaries with the console embedded. Select an asset beginning with `openlynx-` for your system and verify its SHA-256 checksum. [Release downloads](https://github.com/lemconn/openlynx/releases)
+Starting with the OpenLynx `v2.0.0` release, the installer downloads the latest binary for your platform, verifies its SHA-256 checksum and installs it for your user account.
 
-After the first OpenLynx release, install a verified binary for your user account with the installer for your platform. Set `VERSION=vX.Y.Z` to select a specific release. [Linux and macOS installer](scripts/install/install.sh) · [Windows installer](scripts/install/install.ps1)
+**macOS and Linux**
+
+```sh
+curl -fsSL https://get.lemconn.com/openlynx.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://get.lemconn.com/openlynx.ps1 | iex
+```
+
+To pin a release, run `export VERSION=v2.0.0` on macOS or Linux, or `$env:VERSION = 'v2.0.0'` in PowerShell, before installing. [Unix installer](scripts/install.sh) · [Windows installer](scripts/install.ps1)
+
+For a manual installation, choose the file starting with `openlynx-` for your platform and verify it against `SHA256SUMS.txt`. Each binary includes the console. [Release downloads](https://github.com/lemconn/openlynx/releases)
 
 To build this checkout with Rust, Node.js and pnpm installed, run the following from the repository root.
 

@@ -1,6 +1,12 @@
-# Install the OpenLynx CLI for the current Windows user.
-# Set $env:VERSION to X.Y.Z or vX.Y.Z, $env:OPENLYNX_INSTALL_DIR to the
-# destination, or $env:DRY_RUN to 1 to preview the download.
+<#
+.SYNOPSIS
+Installs the OpenLynx CLI for the current Windows user.
+.EXAMPLE
+irm https://get.lemconn.com/openlynx.ps1 | iex
+.NOTES
+Set $env:VERSION to X.Y.Z or vX.Y.Z to select a release (default: latest).
+Set $env:OPENLYNX_INSTALL_DIR to choose the destination or $env:DRY_RUN to 1 to preview.
+#>
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'

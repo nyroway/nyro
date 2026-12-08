@@ -10,7 +10,7 @@ OpenLynx 是面向个人开发者的自托管 LLM 和 MCP 网关。一个可执�
 |---|---|
 | `openlynx` | 在浏览器打开 `http://127.0.0.1:19530/` 进入本地控制台。配置存入 `~/.openlynx/openlynx.db`，保存即生效。 |
 | `openlynx --config gateway.yaml` | 代理文件中定义的模型和 MCP 工具。修改文件后重启生效。 |
-| `openlynx --model openrouter/openrouter/free` | 临时验证一个模型。先设置 `OPENROUTER_API_KEY`，客户端请求的模型名为 `openrouter/free`。 |
+| `openlynx --model deepseek/deepseek-flash` | 临时验证一个模型。先设置 `DEEPSEEK_API_KEY`，客户端请求的模型名为 `deepseek-flash`。 |
 
 `openlynx serve` 接受相同的启动参数。SQLite 模式可在控制台的 **密钥 → 复制密钥** 中获取默认客户端密钥。使用 `--config` 或 `--model` 时，在同一根地址可查看当前配置的 JSON 端点目录，交互终端也会在启动时显示本机接入地址。
 
@@ -36,9 +36,23 @@ mcps:
 
 ## 安装
 
-OpenLynx 为 macOS、Linux 和 Windows 提供内嵌控制台的独立二进制。选择以 `openlynx-` 开头、与系统和架构匹配的文件，按同版本发布的 SHA-256 校验和验证下载。[发布下载页](https://github.com/lemconn/openlynx/releases)
+从 OpenLynx `v2.0.0` 发布起，可使用以下命令安装。脚本会下载适合当前平台的最新版本，验证 SHA-256 校验和，然后安装到当前用户目录。
 
-首个 OpenLynx 版本发布后，可使用当前系统的安装脚本下载并校验二进制，安装到当前用户目录。指定 `VERSION=vX.Y.Z` 可选择版本。[Linux 和 macOS 脚本](scripts/install/install.sh) · [Windows 脚本](scripts/install/install.ps1)
+**macOS 和 Linux**
+
+```sh
+curl -fsSL https://get.lemconn.com/openlynx.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+irm https://get.lemconn.com/openlynx.ps1 | iex
+```
+
+如需指定版本，可在运行安装命令前执行 `export VERSION=v2.0.0`（macOS 或 Linux）或 `$env:VERSION = 'v2.0.0'`（PowerShell）。[Unix 安装脚本](scripts/install.sh) · [Windows 安装脚本](scripts/install.ps1)
+
+手动安装时，选择以 `openlynx-` 开头、与当前平台匹配的文件，并对照同版本的 `SHA256SUMS.txt` 校验。每个二进制文件都内嵌控制台。[发布下载页](https://github.com/lemconn/openlynx/releases)
 
 使用源码构建时，安装 Rust、Node.js 和 pnpm，然后在仓库根目录执行以下命令。
 
