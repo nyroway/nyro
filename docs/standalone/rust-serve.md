@@ -67,6 +67,8 @@ Both commands select the same database as the gateway. An explicit `--database P
 
 ### Managing resources
 
+OpenLynx generates client keys with the prefix `sk-` followed by 64 lowercase hexadecimal digits (32 random bytes). This format applies to generated SQLite keys and to temporary keys shown in the terminal.
+
 To rotate a client key, send `{"id":"desktop","rotate":true}` to `PUT /console/api/v1/keys/desktop`. The old key immediately stops authorizing new requests. Copy the replacement from **Keys** or read it via `POST /console/api/v1/key-secret`.
 
 Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and `keys`.
