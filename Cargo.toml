@@ -43,6 +43,9 @@ tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
 async-trait.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["pty", "termios"] }
+
 [workspace]
 resolver = "2"
 members = [

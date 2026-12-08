@@ -23,7 +23,7 @@ The service ID accepts 1–64 ASCII letters, digits, hyphens or underscores. Sup
 
 Use at least one unique, exact tool name in `allowed_tools`. Listing shows permitted tools, and calling a tool outside this list returns HTTP 403 before the upstream receives the call.
 
-If YAML `keys` is omitted or empty, set `OPENLYNX_CLIENT_KEY` for unattended use or copy the temporary key shown in the terminal for this run. In SQLite mode, copy a gateway client key from the console’s Keys page. [Personal gateway acceptance test](../../tests/openlynx_mcp_smoke.py)
+If YAML `keys` is omitted or empty, set `OPENLYNX_CLIENT_KEY` for unattended use or copy the temporary key shown in the terminal for this run. In SQLite mode, copy a gateway client key from the console’s Keys page. [Personal gateway acceptance test](../../tests/acceptance/mcp.tools.test.ts)
 
 ## Connect a client
 

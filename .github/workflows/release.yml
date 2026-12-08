@@ -96,6 +96,19 @@ jobs:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
+      - name: Build the Unix acceptance test driver
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          cargo test --locked --release --target "$RUST_TARGET" -p openlynx --test cli_unix \
+            --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/test-build.jsonl"
+          driver=$(jq -ser 'map(select(.target.name == "cli_unix" and .executable)) | last.executable' "$RUNNER_TEMP/test-build.jsonl")
+          cp "$driver" "$RUNNER_TEMP/cli_unix"
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        with:
+          name: unix-acceptance-driver
+          path: ${{ runner.temp }}/cli_unix
+          if-no-files-found: error
 
   verify:
     needs: build
@@ -107,6 +120,16 @@ jobs:
           pattern: openlynx-*
           merge-multiple: true
           path: dist/
+      - uses: actions/download-artifact@v4
+        with:
+          name: unix-acceptance-driver
+          path: ${{ runner.temp }}/acceptance/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -114,9 +137,10 @@ jobs:
         run: |
           python3 -m pip install -r requirements-dev.txt
           python3 -m playwright install --with-deps --only-shell chromium
+          chmod +x "$RUNNER_TEMP/acceptance/cli_unix"
           for binary in dist/openlynx-linux-x86_64 dist/openlynx-linux-x86_64-musl; do
             chmod +x "$binary"
-            make smoke OPENLYNX_BINARY="$PWD/$binary"
+            make smoke OPENLYNX_BINARY="$PWD/$binary" UNIX_CLI_TEST="$RUNNER_TEMP/acceptance/cli_unix"
           done
       - name: Hash every release binary
         working-directory: dist

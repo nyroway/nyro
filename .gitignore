@@ -12,6 +12,10 @@ console/dist/
 console/.vite/
 console/package-lock.json
 
+# Acceptance test dependencies and reports
+tests/acceptance/node_modules/
+tests/acceptance/test-results/
+
 # SQLite runtime data
 *.db
 *.db-wal
