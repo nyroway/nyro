@@ -5,9 +5,11 @@
   "engines": { "node": ">=22.18.0" },
   "scripts": {
     "test": "node --test \"*.test.ts\"",
-    "check": "tsc --noEmit"
+    "check": "tsc --noEmit",
+    "test:browser": "playwright test"
   },
   "devDependencies": {
+    "@playwright/test": "1.60.0",
     "@types/node": "22.19.1",
     "typescript": "5.9.3"
   }

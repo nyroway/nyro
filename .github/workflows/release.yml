@@ -130,13 +130,10 @@ jobs:
       - uses: pnpm/action-setup@v4
         with:
           version: 11
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
       - name: Exercise the packaged GNU and musl Linux binaries and embedded console
         run: |
-          python3 -m pip install -r requirements-dev.txt
-          python3 -m playwright install --with-deps --only-shell chromium
+          make acceptance-deps
+          pnpm -C tests/acceptance exec playwright install --with-deps --only-shell chromium
           chmod +x "$RUNNER_TEMP/acceptance/cli_unix"
           for binary in dist/openlynx-linux-x86_64 dist/openlynx-linux-x86_64-musl; do
             chmod +x "$binary"
