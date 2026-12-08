@@ -10,7 +10,9 @@ OpenLynx 在一个进程中提供 LLM 和 MCP 网关。默认启动方式使用�
 | `openlynx [serve] --config FILE` | 启动时读取 YAML 中的 `providers`、`models`、`mcps` 和 `keys` | 修改文件后重启 |
 | `openlynx [serve] --model ID` | 按 YAML 的相同规则解析模型 ID，从环境读取上游密钥 | 启动时确定一个模型，自定义模型使用完整的 `--api-base` |
 
-三个入口默认监听 `127.0.0.1:19530`。`/healthz` 用于检查 HTTP 监听，`/readyz` 表示内核已有可接收请求的代际。后两种模式只提供网关，控制台路径返回 404。首次启动时，SQLite 将生成的客户端密钥保存在数据库中。文件和单模型模式需要默认密钥时，在用户目录的 `.openlynx/client.key` 中创建并复用仅所有者可读的文件。[启动实现](../../src/serve.rs) · [配置测试](../../crates/openlynx-config/tests/gateway.rs)
+三个入口默认监听 `127.0.0.1:19530`。`/healthz` 用于检查 HTTP 监听，`/readyz` 表示内核已有可接收请求的代际。后两种模式只提供网关，控制台路径返回 404。
+
+SQLite 首次启动时将生成的客户端密钥保存在数据库中。文件和单模型模式的网关状态保存在内存中，启动独立于 `~/.openlynx`。启动入口优先采用 YAML 中的显式密钥，其次读取 `OPENLYNX_CLIENT_KEY`。两者均未配置时，交互启动会生成仅本次进程有效的密钥，并在配置激活后显示到终端。后台运行需要显式密钥。[启动实现](../../src/serve.rs) · [启动验收测试](../../tests/openlynx_yaml_smoke.py)
 
 ## 模块职责
 

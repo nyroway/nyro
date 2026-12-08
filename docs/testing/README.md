@@ -24,7 +24,7 @@ On a Linux runner, use `python3 -m playwright install --with-deps chromium` to i
 | Python entry point under `tests/` | Contract |
 |---|---|
 | `openlynx_sqlite_smoke.py` | Local console assets and API, resource saves, client keys, logs and restart |
-| `openlynx_yaml_smoke.py` | YAML, single-model mode, environment credentials and client authentication |
+| `openlynx_yaml_smoke.py` | YAML and single-model startup, headless credentials, terminal key rotation (Unix) and home directory isolation |
 | `openlynx_mcp_smoke.py` | MCP discovery, authorized tools and upstream calls |
 | `openlynx_protocol_replay.py` | Native JSON/SSE recordings and cross-protocol requests through a real gateway |
 | `openlynx_console_cli.py` | Hidden password prompts, offline recovery and clearing |

@@ -12,7 +12,9 @@ OpenLynx 是面向个人开发者的自托管 LLM 和 MCP 网关。一个可执�
 | `openlynx --config gateway.yaml` | 代理文件中定义的模型和 MCP 工具。修改文件后重启生效。 |
 | `openlynx --model openrouter/openrouter/free` | 临时验证一个模型。先设置 `OPENROUTER_API_KEY`，客户端请求的模型名为 `openrouter/free`。 |
 
-`openlynx serve` 接受相同的启动参数。YAML 和单模型模式提供客户端 API。SQLite 模式在控制台的 **密钥 → 复制密钥** 中获取默认客户端密钥。单模型模式和未显式声明密钥的 YAML 模式共用 `~/.openlynx/client.key`。客户端使用网关密钥，上游使用单独配置的凭证。
+`openlynx serve` 接受相同的启动参数。SQLite 模式可在控制台的 **密钥 → 复制密钥** 中获取默认客户端密钥。
+
+使用 `--model` 或 `--config` 时，若未指定客户端密钥，网关会在终端显示一次临时密钥，进程退出后即失效。后台运行时请设置 `OPENLYNX_CLIENT_KEY`，或在 YAML 中声明 `keys`。非空的 YAML 密钥列表优先。厂商的上游凭证单独配置。
 
 ### 配置示例
 

@@ -1,5 +1,5 @@
 //! Startup and graceful shutdown for the personal gateway.
-use crate::{bootstrap, http, personal, shutdown_signal};
+use crate::{bootstrap, client_key, http, personal, shutdown_signal};
 use anyhow::Context;
 use clap::{ArgGroup, Args};
 use openlynx_config::gateway::{Config, MAX_CONFIG_BYTES};
@@ -15,6 +15,9 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["config", "model", "database"])))]
+#[command(
+    after_help = "With --config or --model, use YAML keys or set OPENLYNX_CLIENT_KEY for unattended use. Otherwise a terminal displays a temporary client key for this run."
+)]
 pub(crate) struct Options {
     /// Read a personal gateway YAML file once and serve its models and MCP services.
     #[arg(short, long, value_name = "FILE")]
@@ -78,7 +81,8 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
     let address = tcp.local_addr()?;
     let mut router = http::router(host.clone(), tracker.clone());
     let console = if let Some(config) = config {
-        let compiled = config.compile(crate::client_key::load_default)?;
+        let mut temporary_key = None;
+        let compiled = config.compile(|| client_key::default_key(&mut temporary_key))?;
         bootstrap::activate(
             &host,
             Candidate {
@@ -89,11 +93,14 @@ pub(crate) async fn run(options: Options) -> anyhow::Result<()> {
             },
         )
         .await?;
+        if let Some(key) = temporary_key {
+            key.display()?;
+        }
         None
     } else {
         let path = match options.database {
             Some(path) => path,
-            None => crate::client_key::default_database()?,
+            None => personal::prepare_default_database()?,
         };
         let console =
             personal::Console::open(&path, application, host.clone(), address.port()).await?;

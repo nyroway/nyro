@@ -122,7 +122,7 @@ For a custom model, set `OPENLYNX_API_KEY` to the upstream key and supply the fu
 openlynx --model my-chat --api-base https://llm.example.com/v1/messages
 ```
 
-Quick mode reads the environment variable declared by the provider, or `OPENLYNX_API_KEY` when the provider has no declared variable. The selected variable must be set and nonempty. Clients authenticate with the key in `~/.openlynx/client.key`, which the gateway creates on first use. As in YAML mode, it serves the model and health APIs at `127.0.0.1:19530`. Use `--listen` to change the address and Ctrl-C to stop.
+Quick mode reads the upstream credential from the provider's declared environment variable, or from `OPENLYNX_API_KEY` when the provider has no declared variable. The selected variable must be set and nonempty. Clients use `OPENLYNX_CLIENT_KEY` if set, or the temporary key displayed in the terminal at startup. As in YAML mode, the model and health APIs listen at `127.0.0.1:19530`. Use `--listen` to change the address and Ctrl-C to stop.
 
 The `serve` subcommand is optional. The personal `--model`, `--config`, and `--database` options are mutually exclusive. Both `--model` and `--config` serve only the gateway and return 404 for console paths. Use `openlynx serve --help` for all startup options.
 
@@ -155,11 +155,15 @@ models:
 
 Set `MY_CHAT_API_KEY` and run `openlynx serve --config gateway.yaml`. The gateway reads the file once and binds to `127.0.0.1:19530`. Use `--listen` to change the address. Models, MCP services and health endpoints share this listener. Console and management paths return 404.
 
-With `keys` omitted or set to `[]`, the gateway creates or reuses `~/.openlynx/client.key`. Use its contents as the client credential. The generated file has mode `0600` on Unix and an owner-only access control list on Windows. To supply keys explicitly, use entries with `id` and `key` under `keys`. Every listed key can access every configured model and MCP service. Each service controls which tools are available. A whole scalar such as `env.MY_CHAT_API_KEY` reads that environment variable at startup. Missing or empty references fail startup.
+To supply client keys, list each `id` and `key` under `keys`. Every listed key can access every configured model and MCP service. Each service controls which tools are available. A whole scalar such as `env.MY_CHAT_API_KEY` reads that environment variable at startup. Missing or empty references fail startup.
+
+When `keys` is omitted or empty, the gateway uses `OPENLYNX_CLIENT_KEY` if set. Client keys must consist of one or more printable, non-whitespace ASCII characters. If neither source supplies a key, the gateway generates one in memory and displays it once on the terminal when startup succeeds. It expires when the process exits. If both standard output and standard error are redirected, startup requires YAML `keys` or `OPENLYNX_CLIENT_KEY`.
+
+In your client shell, set `OPENLYNX_CLIENT_KEY` to a configured key or the temporary key shown at startup, then run the following command.
 
 ```sh
 curl http://127.0.0.1:19530/v1/models \
-  -H "Authorization: Bearer $(cat ~/.openlynx/client.key)"
+  -H "Authorization: Bearer $OPENLYNX_CLIENT_KEY"
 ```
 
 Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. Supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages`, `/embeddings`, or `/models/<upstream-model>:generateContent`. The gateway preserves the URL prefix and query. For Gemini, put the actual upstream model in the URL and leave `alt` to the gateway. It selects the streaming method and adds `alt=sse` for stream requests. Distinct configured IDs must resolve to distinct public names.

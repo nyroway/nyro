@@ -11,6 +11,7 @@ pub(crate) use http::mount;
 pub(crate) use logs::Recorder;
 
 use crate::{bootstrap, client_key, gateway::GatewayRuntime};
+use anyhow::Context;
 use openlynx_config::gateway::StoredConfig;
 use openlynx_control::{
     Error,
@@ -21,8 +22,35 @@ use openlynx_control::{
 };
 use openlynx_kernel::{Candidate, Host};
 use serde_json::Value;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
+
+pub(crate) fn default_database_path() -> anyhow::Result<PathBuf> {
+    Ok(std::env::home_dir()
+        .context("could not find the user home directory")?
+        .join(".openlynx")
+        .join("openlynx.db"))
+}
+
+pub(crate) fn prepare_default_database() -> anyhow::Result<PathBuf> {
+    let path = default_database_path()?;
+    let directory = path.parent().context("invalid default database path")?;
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        builder.mode(0o700);
+        builder.recursive(true).create(directory)?;
+        let metadata = std::fs::metadata(directory)?;
+        anyhow::ensure!(
+            metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o022 == 0,
+            "OpenLynx directory must be owned by the current user and writable only by its owner"
+        );
+    }
+    #[cfg(not(unix))]
+    builder.recursive(true).create(directory)?;
+    Ok(path)
+}
 
 struct Managed {
     writable: bool,
