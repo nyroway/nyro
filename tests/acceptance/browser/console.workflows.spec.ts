@@ -153,24 +153,56 @@ async function configureLlm(page: Page, port: number, upstream: string) {
 
   await nav.getByRole("link", { name: "Models" }).click();
   await page.getByRole("link", { name: "Providers", exact: true }).click();
-  await page.getByRole("button", { name: "Add provider" }).click();
-  await dialog.getByRole("combobox", { name: "Provider", exact: true }).selectOption("openrouter");
-  await dialog.getByLabel("Upstream API key").fill("fixture-provider-key");
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(page.getByRole("button", { name: "OpenRouter", exact: true })).toBeVisible();
+  const catalog: { name: string }[] = await request(port, "GET", "/console/api/v1/provider-catalog");
+  const cards = page.getByRole("article");
+  await expect(cards.getByRole("heading")).toHaveText(catalog.map(provider => provider.name));
+  await expect(cards.getByText("Not configured", { exact: true })).toHaveCount(catalog.length);
+  const openrouter = page.getByRole("article", { name: "OpenRouter", exact: true });
+  await expect(openrouter.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+  await openrouter.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(dialog).toHaveAccessibleName("Connect OpenRouter");
+  await expect(dialog.getByLabel("Upstream API key")).toBeFocused();
+  await dialog.getByLabel("Upstream API key").fill("temporary-provider-key");
+  await dialog.getByRole("button", { name: "Save key", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add models", exact: true }).click();
+  await expect(dialog.getByRole("heading", { name: "OpenRouter", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("tab", { name: "From a provider" })).toHaveAttribute("aria-selected", "true");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(cards.first().getByRole("heading")).toHaveText("OpenRouter");
+  await expect(openrouter.getByText("Configured", { exact: true })).toBeVisible();
+  await expect(openrouter).toContainText("No models yet");
+  await openrouter.getByRole("button", { name: "Manage" }).click();
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(openrouter.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Add models", exact: true }).click();
+  const catalogPanel = dialog.getByRole("tabpanel", { name: "From a provider" });
+  await dialog.getByRole("button", { name: "DeepSeek", exact: true }).click();
+  await catalogPanel.getByLabel("Upstream API key").fill("discard-on-provider-change");
+  await dialog.getByRole("button", { name: "OpenRouter", exact: true }).click();
+  await expect(catalogPanel.getByLabel("Upstream API key")).toHaveValue("");
+  await catalogPanel.getByLabel("Upstream API key").fill("fixture-provider-key");
+  await dialog.getByRole("button", { name: "Save key", exact: true }).click();
+  await expect(catalogPanel.getByLabel("Upstream API key")).toHaveCount(0);
+  await dialog.getByRole("searchbox", { name: "Filter or enter a model ID" }).fill("example/unlisted");
+  await dialog.getByRole("checkbox", { name: /example\/unlisted/ }).check();
+  await dialog.getByRole("button", { name: "Add 1 model", exact: true }).click();
+  await openrouter.getByRole("button", { name: "Manage" }).click();
+  await expect(dialog.getByRole("list", { name: "Added models" })).toContainText("example/unlisted");
+  await page.keyboard.press("Escape");
   await nav.getByRole("link", { name: "Models" }).click();
-  await page.getByRole("button", { name: "Add model" }).click();
-  await dialog.getByLabel("Configuration ID").fill("openrouter/example/unlisted");
-  await expect(dialog.getByLabel("Full upstream endpoint")).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("button", { name: "example/unlisted", exact: true })).toBeVisible();
 
-  await page.getByRole("button", { name: "Add model" }).click();
-  await dialog.getByLabel("Configuration ID").fill(MODEL);
+  await page.getByRole("button", { name: "Add models", exact: true }).click();
+  await dialog.getByRole("tab", { name: "Custom endpoint" }).click();
+  await dialog.getByLabel("Client model name").fill(PUBLIC_MODEL);
   const endpoint = upstream + "/v1/chat/completions";
-  await dialog.getByLabel("Full upstream endpoint").fill(endpoint + "?fixture=secret");
+  await dialog.getByLabel("Full upstream endpoint").fill(endpoint + "?fixture=secret&hint=/messages");
+  await expect(dialog.getByText("OpenAI Chat Completions", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Add endpoint", exact: true })).toBeDisabled();
   await dialog.getByLabel("Upstream API key").fill(VENDOR_KEY);
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.getByRole("button", { name: "Add endpoint", exact: true }).click();
   await page.getByRole("button", { name: PUBLIC_MODEL, exact: true }).click();
   await dialog.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(dialog.getByLabel("Full upstream endpoint")).toHaveValue(endpoint);
@@ -218,9 +250,10 @@ async function verifyCatalogRefresh(page: Page, port: number, origin: string) {
   await nav.getByRole("link", { name: "Models" }).click();
   await expect(page.getByRole("button", { name: "example/unlisted", exact: true })).toBeVisible();
   await page.getByRole("link", { name: "Providers", exact: true }).click();
-  const row = page.getByRole("row").filter({ has: page.getByRole("button", { name: "OpenRouter", exact: true }) });
+  const card = page.getByRole("article", { name: "OpenRouter", exact: true });
   const openrouter = previous.find(provider => provider.id === "openrouter")!;
-  await expect(row).toContainText(openrouter.models[0]);
+  await expect(card).toContainText(openrouter.models.length + " in catalog");
+  await expect(card).toContainText("1 model added");
 
   // Return the pre-refresh read after the manual refresh to exercise stale response ordering.
   await page.route(path, route => { reads.push(route); });
@@ -240,12 +273,14 @@ async function verifyCatalogRefresh(page: Page, port: number, origin: string) {
   await expect(page.getByRole("status")).toHaveText("Catalog refreshed");
   await staleRead.fulfill({ json: previous });
   await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
-  await expect(row).toContainText(models[0]);
-  await expect(row).toContainText("370 more");
-  await expect(row).not.toContainText(lastModel);
+  await expect(card).toContainText("372 in catalog");
+  await expect(card).toContainText("1 model added");
   const search = page.getByRole("searchbox", { name: "Search this list" });
+  await search.fill("unmatched-provider-fixture");
+  await expect(page.getByText("No matches", { exact: true })).toBeVisible();
   await search.fill(lastModel);
-  await row.getByRole("button", { name: "OpenRouter" }).click();
+  await expect(page.getByRole("article")).toHaveCount(1);
+  await card.getByRole("button", { name: "Manage" }).click();
   const dialog = page.getByRole("dialog");
   const suggestions = dialog.getByRole("list", { name: "Suggested models" }).getByRole("listitem");
   await expect(suggestions).toHaveCount(372);
@@ -260,30 +295,32 @@ async function verifyCatalogRefresh(page: Page, port: number, origin: string) {
 
   await page.getByRole("button", { name: "中文", exact: true }).click();
   await expect(page.getByRole("status")).toHaveText("目录已刷新");
-  await expect(row).toContainText("另有 370 个");
+  await expect(card).toContainText("目录中有 372 个模型");
+  await expect(card).toContainText("已添加 1 个模型");
   await page.getByRole("button", { name: "刷新目录", exact: true }).click();
   await expect.poll(() => refreshes.length).toBe(1);
   await expect(page.getByRole("button", { name: "正在刷新目录…" })).toBeDisabled();
   await refreshes.shift()!.fulfill({ status: 502, json: { error: { code: "catalog_refresh_failed" } } });
   await expect(page.getByRole("alert")).toContainText("刷新目录失败");
-  await expect(row).toContainText(models[0]);
+  await expect(card).toContainText("目录中有 372 个模型");
   await page.getByRole("button", { name: "EN", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Could not refresh the catalog");
 
   // Keep the next local read pending while opening a form that consumes the refreshed query.
   await nav.getByRole("link", { name: "Models" }).click();
   await expect(page.getByRole("button", { name: "example/unlisted", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Add model" }).click();
-  const model = dialog.getByLabel("Configuration ID");
-  await model.fill("openrouter/");
-  const options = dialog.locator("datalist option");
+  await page.getByRole("button", { name: "Add models", exact: true }).click();
+  await dialog.getByRole("button", { name: "OpenRouter", exact: true }).click();
+  const model = dialog.getByRole("searchbox", { name: "Filter or enter a model ID" });
+  const options = dialog.getByRole("checkbox");
   await expect(options).toHaveCount(372);
-  await expect(options.last()).toHaveAttribute("value", "openrouter/" + lastModel);
+  await expect(options.last()).toHaveAccessibleName(lastModel);
   await page.unroute(path);
   await Promise.all(reads.map(read => read.fulfill({ json: updated })));
   await page.unroute(refreshPath);
-  await model.fill("openrouter/fixture/hand-entered");
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await model.fill("fixture/hand-entered");
+  await dialog.getByRole("checkbox", { name: /fixture\/hand-entered/ }).check();
+  await dialog.getByRole("button", { name: "Add 1 model", exact: true }).click();
   await expect(page.getByRole("button", { name: "fixture/hand-entered", exact: true })).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
 }
@@ -299,9 +336,11 @@ async function verifyDestinationEdits(page: Page, upstream: string) {
   await expect(dialog.getByLabel("Upstream API key")).toHaveJSProperty("required", true);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("link", { name: "Providers", exact: true }).click();
-  await page.getByRole("button", { name: "OpenRouter", exact: true }).click();
+  await page.getByRole("article", { name: "OpenRouter", exact: true }).getByRole("button", { name: "Manage" }).click();
   await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+  await dialog.getByLabel("Upstream API key").fill("draft-for-openrouter");
   await dialog.getByRole("combobox", { name: "Provider", exact: true }).selectOption("anthropic");
+  await expect(dialog.getByLabel("Upstream API key")).toHaveValue("");
   await expect(dialog.getByLabel("Upstream API key")).toHaveJSProperty("required", true);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await nav.getByRole("link", { name: "Logs" }).click();
@@ -475,6 +514,57 @@ async function submitLogin(page: Page, password: string) {
   await field.fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 }
+
+test("select models across providers on mobile and retry only unsaved models", async ({ page }) => {
+  await withTempDir("console-model-picker", directory =>
+    withConsole(directory, "picker", join(directory, "gateway.db"), async (port, origin) => {
+      for (const id of ["deepseek", "openrouter"]) {
+        await request(port, "POST", "/console/api/v1/providers", { id, api_key: "fixture-key" }, { expect: 201 });
+      }
+      const catalog: { id: string; models: string[] }[] = await request(port, "GET", "/console/api/v1/provider-catalog");
+      const models = catalog.find(p => p.id === "deepseek")!.models;
+      // The longest ID only matches itself, even when the catalog contains versioned variants.
+      const name = models.reduce((longest, id) => id.length > longest.length ? id : longest);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(origin + "/console/models/providers");
+      await page.getByRole("article", { name: "DeepSeek" }).getByRole("button", { name: /in catalog/ }).click();
+      const dialog = page.getByRole("dialog");
+      const provider = dialog.getByRole("combobox", { name: "Provider", exact: true });
+      await expect(provider).toHaveValue("deepseek");
+      const filter = dialog.getByRole("searchbox", { name: "Filter or enter a model ID" });
+      await filter.fill(name);
+      await dialog.getByRole("button", { name: "Select all" }).click();
+      await expect(dialog.getByRole("button", { name: "Add 1 model" })).toBeEnabled();
+      await provider.selectOption("openrouter");
+      const unlisted = "fixture/mobile-model";
+      await filter.fill(unlisted);
+      await dialog.getByRole("checkbox", { name: /fixture\/mobile-model/ }).check();
+      await dialog.getByRole("tab", { name: "From a provider" }).press("End");
+      await expect(dialog.getByRole("tab", { name: "Custom endpoint" })).toBeFocused();
+      await dialog.getByRole("tab", { name: "Custom endpoint" }).press("Home");
+      await expect(dialog.getByRole("button", { name: "Add 2 models" })).toBeEnabled();
+      expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+      const posts: string[] = [];
+      await page.route("**/console/api/v1/models", async route => {
+        if (route.request().method() === "POST") {
+          posts.push(route.request().postDataJSON().id);
+          if (posts.length === 2) {
+            await route.fulfill({ status: 503, json: { error: { message: "Fixture write interrupted" } } });
+            return;
+          }
+        }
+        await route.continue();
+      });
+      await dialog.getByRole("button", { name: "Add 2 models" }).click();
+      await expect(dialog.getByRole("alert")).toContainText("Fixture write interrupted");
+      await dialog.getByRole("button", { name: "Add 1 model" }).click();
+      await expect(dialog).toHaveCount(0);
+      expect(posts).toEqual(["deepseek/" + name, "openrouter/" + unlisted, "openrouter/" + unlisted]);
+      const stored: { id: string }[] = await request(port, "GET", "/console/api/v1/models");
+      expect(stored.map(row => row.id).sort()).toEqual(["deepseek/" + name, "openrouter/" + unlisted]);
+    }));
+});
 
 async function verifyConsoleLogin(profile: BrowserContext, port: number, origin: string) {
   const first = " first console fixture ";

@@ -8,7 +8,11 @@ Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gatewa
 
 Open `http://127.0.0.1:19530/console/` in a local browser. The badge beside the OpenLynx logo shows the running gateway version, also available from `openlynx --version` and `GET /console/api/v1/version`. **Overview** shows the LLM base URL, model usage in the retention window and recent model requests. In **Logs**, select a request to inspect its protocol, result and reported token counts, or load older requests. An em dash means the value is unavailable.
 
-Open **Models → Providers** to configure a built-in provider, then add a model under **Models**. For a custom model, enter its configuration ID, full upstream endpoint and API key directly. Clients use the model name shown in the list. Under **Keys**, choose **Copy key** on the row you want, then paste it into your client. You can copy the same key again after restarting the gateway.
+Open **Models → Providers** and choose **Connect** on a provider’s card to save its upstream API key. Choose **Done** to finish or **Add models** to select models from that provider. Configured providers appear first. **Manage** shows the models you have added, catalog suggestions, and the controls to edit or remove the credential.
+
+Choose **Add models** from either the **Models** or **Providers** tab. Under **From a provider**, select catalog models or enter an unlisted upstream model ID. You can select models from several configured providers before saving. For a **Custom endpoint**, enter the model name your clients will send, the full upstream URL and its API key.
+
+Under **Keys**, choose **Copy key** on the row you want, then paste it into your client. You can copy the same key again after restarting the gateway.
 
 To configure an MCP service, declare it in a YAML file or use the local `/console/api/v1/mcps` collection in SQLite mode. Clients connect at `/mcp/{id}` with their gateway key. **Settings** controls log retention for both workloads. Shortening the retention period removes older records and updates the totals. [MCP guide](rust-mcp.md)
 

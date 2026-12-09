@@ -5,7 +5,7 @@ import { formatDuration } from "../lib/format";
 import type { Locale } from "../lib/messages";
 import { getLogs, type RequestLog } from "./api";
 import { count, type Copy } from "./copy";
-import { Drawer } from "./drawer";
+import { Dialog } from "./dialog";
 import { ProviderTile } from "./provider-logo";
 
 interface Language { c: Copy; locale: Locale }
@@ -68,7 +68,7 @@ function Details({ log, c, locale, close }: Language & { log: RequestLog; close:
   ];
   const hasSplit = log.input_tokens !== null && log.output_tokens !== null && (log.input_tokens + log.output_tokens) > 0;
   return (
-    <Drawer title={c.details} closeLabel={c.close} onClose={close}>
+    <Dialog title={c.details} closeLabel={c.close} onClose={close}>
       <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
         <ProviderTile provider={target(log)} kind="model" />
         <strong className="mono" style={{ fontSize: "14px", overflowWrap: "anywhere" }}>{target(log)}</strong>
@@ -98,7 +98,7 @@ function Details({ log, c, locale, close }: Language & { log: RequestLog; close:
       </dl>
       {log.usage_state === "missing" && <p style={{ fontSize: "12.5px", color: "var(--text-3)" }}>{c.missing}</p>}
       {log.usage_state === "partial" && <p style={{ fontSize: "12.5px", color: "var(--text-3)" }}>{c.partial}</p>}
-    </Drawer>
+    </Dialog>
   );
 }
 
