@@ -1,4 +1,4 @@
-use openlynx_config::gateway::{Mcp, Model, Provider};
+use openlynx_config::gateway::{MAX_CONFIG_BYTES, Mcp, Model, Provider};
 use openlynx_control::personal::{
     MAX_CATALOG_BYTES, Store,
     activity::{LogEntry, LogKind, Settings},
@@ -45,7 +45,7 @@ async fn default_key_survives_restart_under_exclusive_ownership() {
         .fetch_one(&mut db)
         .await
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, 7);
     let (id, saved): (String, String) = sqlx::query_as("SELECT id, secret FROM keys")
         .fetch_one(&mut db)
         .await
@@ -87,8 +87,11 @@ async fn one_owner_holds_an_existing_wal_database() {
     store.close().await.unwrap();
 }
 
-// The exact settings table stored by the version 3 personal gateway.
-const V3_SETTINGS: &str = "DROP TABLE settings;
+// The exact provider and settings tables stored by the version 3 personal gateway.
+const V3_TABLES: &str = "DROP TABLE providers;
+CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT;
+INSERT INTO providers VALUES ('deepseek', 'saved-provider');
+DROP TABLE settings;
 CREATE TABLE settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
@@ -97,6 +100,13 @@ INSERT INTO settings VALUES (1, 14);
 PRAGMA user_version = 3;";
 
 const V4_PASSWORD_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$MTIzNDU2Nzg5MGFiY2RlZg$w5wHsi+nlWg2ORopGM3jZpgso0nLZJYc+ZLd6hxF5r8";
+const V5_CATALOG: &str = r#"[
+    {"id":"anthropic","name":"Anthropic","models":["claude"]},
+    {"id":"deepseek","name":"DeepSeek","models":["chat"]},
+    {"id":"google","name":"Google","models":["gemini"]},
+    {"id":"openai","name":"OpenAI","models":["gpt"]},
+    {"id":"openrouter","name":"OpenRouter","models":["team/model"]}
+]"#;
 
 async fn legacy_database(path: &Path, version: i64) -> SqliteConnection {
     Store::open(path, || "original-key".into())
@@ -106,8 +116,8 @@ async fn legacy_database(path: &Path, version: i64) -> SqliteConnection {
         .await
         .unwrap();
     let mut db = connect(path).await;
-    sqlx::raw_sql(V3_SETTINGS).execute(&mut db).await.unwrap();
-    if version == 4 {
+    sqlx::raw_sql(V3_TABLES).execute(&mut db).await.unwrap();
+    if version >= 4 {
         sqlx::raw_sql(
             "ALTER TABLE settings ADD COLUMN console_password_hash TEXT; PRAGMA user_version = 4",
         )
@@ -120,18 +130,39 @@ async fn legacy_database(path: &Path, version: i64) -> SqliteConnection {
             .await
             .unwrap();
     }
+    if version >= 5 {
+        sqlx::raw_sql(
+            "ALTER TABLE settings ADD COLUMN provider_catalog TEXT; PRAGMA user_version = 5",
+        )
+        .execute(&mut db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE settings SET provider_catalog = ? WHERE id = 1")
+            .bind(V5_CATALOG)
+            .execute(&mut db)
+            .await
+            .unwrap();
+    }
+    if version == 6 {
+        sqlx::raw_sql(r#"ALTER TABLE providers ADD COLUMN api_base TEXT;
+            ALTER TABLE providers ADD COLUMN auth TEXT;
+            INSERT INTO providers VALUES ('team', 'saved-team-key', 'https://team.test/v1/chat/completions',
+                '{"type":"header","name":"x-team-key"}');
+            INSERT INTO models VALUES ('team/private', NULL, NULL);
+            PRAGMA user_version = 6"#)
+            .execute(&mut db).await.unwrap();
+    }
     db
 }
 
 #[tokio::test]
 async fn upgrades_legacy_databases_without_replacing_resources_history_or_credentials() {
-    for version in [3, 4] {
+    for version in [3, 4, 5, 6] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway.db");
         let mut db = legacy_database(&path, version).await;
         sqlx::raw_sql(
-            "INSERT INTO providers VALUES ('deepseek', 'saved-provider');
-             INSERT INTO models VALUES ('deepseek/chat', NULL, NULL);
+            "INSERT INTO models VALUES ('deepseek/chat', NULL, NULL);
              INSERT INTO mcps VALUES ('tools', 'https://example.test/mcp', 'saved-mcp', '[\"search\"]');
              INSERT INTO logs (id, kind, timestamp_ms, duration_ms, status, outcome)
                  VALUES (91, 'llm', unixepoch('now') * 1000, 12, 200, 'success');",
@@ -146,8 +177,20 @@ async fn upgrades_legacy_databases_without_replacing_resources_history_or_creden
             .unwrap();
         let state = store.load().await.unwrap();
         assert_eq!(state.keys["default"], "original-key");
-        assert_eq!(state.providers[0].api_key, "saved-provider");
-        assert_eq!(state.models[0].id, "deepseek/chat");
+        assert_eq!(
+            serde_json::to_value(&state.providers[0]).unwrap(),
+            serde_json::json!({"id": "deepseek", "api_key": "saved-provider"})
+        );
+        assert!(state.models.iter().any(|m| m.id == "deepseek/chat"));
+        if version == 6 {
+            assert!(state.models.iter().any(|m| m.id == "team/private"));
+            assert_eq!(
+                serde_json::to_value(&state.providers[1]).unwrap(),
+                serde_json::json!({"id": "team", "api_key": "saved-team-key",
+                    "api_base": "https://team.test/v1/chat/completions",
+                    "auth": {"type": "header", "name": "x-team-key"}})
+            );
+        }
         assert_eq!(state.mcps[0].api_key.as_deref(), Some("saved-mcp"));
         assert_eq!(store.logs(None, None, 1).await.unwrap()[0].id, 91);
         assert_eq!(store.settings().await.unwrap().log_retention_days, 14);
@@ -157,7 +200,7 @@ async fn upgrades_legacy_databases_without_replacing_resources_history_or_creden
                 .await
                 .unwrap()
                 .is_some_and(|pw| pw.verifies("previous console password")),
-            version == 4
+            version >= 4
         );
         store.close().await.unwrap();
         let mut db = connect(&path).await;
@@ -165,7 +208,13 @@ async fn upgrades_legacy_databases_without_replacing_resources_history_or_creden
             .fetch_one(&mut db)
             .await
             .unwrap();
-        assert_eq!(upgraded, 5);
+        assert_eq!(upgraded, 7);
+        let columns: (Option<String>, Option<String>, Option<String>) =
+            sqlx::query_as("SELECT api_base, auth, name FROM providers WHERE id = 'deepseek'")
+                .fetch_one(&mut db)
+                .await
+                .unwrap();
+        assert_eq!(columns, (None, None, None));
         let (password, catalog): (Option<String>, Option<String>) =
             sqlx::query_as("SELECT console_password_hash, provider_catalog FROM settings")
                 .fetch_one(&mut db)
@@ -173,9 +222,9 @@ async fn upgrades_legacy_databases_without_replacing_resources_history_or_creden
                 .unwrap();
         assert_eq!(
             password.as_deref(),
-            (version == 4).then_some(V4_PASSWORD_HASH)
+            (version >= 4).then_some(V4_PASSWORD_HASH)
         );
-        assert!(catalog.is_none());
+        assert_eq!(catalog.as_deref(), (version >= 5).then_some(V5_CATALOG));
         db.close().await.unwrap();
         Store::open(&path, || unreachable!())
             .await
@@ -198,6 +247,12 @@ async fn a_failed_upgrade_preserves_the_original_database() {
         (4, "UPDATE settings SET console_password_hash = 'invalid'"),
         (4, "ALTER TABLE settings ADD COLUMN provider_catalog BLOB"),
         (4, "PRAGMA user_version = 5"),
+        (5, "ALTER TABLE providers ADD COLUMN auth TEXT"),
+        (5, "PRAGMA user_version = 6"),
+        (5, "INSERT INTO models VALUES ('unknown/chat', NULL, NULL)"),
+        (6, "ALTER TABLE providers ADD COLUMN name BLOB"),
+        (6, "PRAGMA user_version = 7"),
+        (6, "UPDATE providers SET auth = 'null' WHERE id = 'team'"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway.db");
@@ -220,17 +275,24 @@ async fn a_failed_upgrade_preserves_the_original_database() {
 #[tokio::test]
 async fn offline_maintenance_only_upgrades_when_setting_or_clearing_the_password() {
     let replacement = ConsolePassword::hash("offline fixture").unwrap();
-    for version in [3, 4] {
+    for version in [3, 4, 5, 6] {
         for password in [None, Some(&replacement)] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("gateway.db");
             legacy_database(&path, version).await.close().await.unwrap();
             let before = std::fs::read(&path).unwrap();
             let mut store = Store::open_existing(&path).await.unwrap();
-            assert!(store.provider_catalog().await.unwrap().is_none());
+            assert_eq!(
+                store.load().await.unwrap().providers[0].api_key,
+                "saved-provider"
+            );
+            assert_eq!(
+                store.provider_catalog().await.unwrap().as_deref(),
+                (version >= 5).then_some(V5_CATALOG)
+            );
             assert_eq!(
                 store.console_password().await.unwrap().is_some(),
-                version == 4
+                version >= 4
             );
             assert!(matches!(
                 Store::open_existing(&path).await,
@@ -259,7 +321,7 @@ async fn offline_maintenance_only_upgrades_when_setting_or_clearing_the_password
             .fetch_one(&mut db)
             .await
             .unwrap();
-            assert_eq!(row, (5, 14, password.is_some()));
+            assert_eq!(row, (7, 14, password.is_some()));
             db.close().await.unwrap();
         }
     }
@@ -480,6 +542,142 @@ async fn maintenance_open_requires_an_idle_initialized_database_and_preserves_ro
 }
 
 #[tokio::test]
+async fn custom_provider_name_edits_preserve_model_bindings_endpoint_and_auth_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway.db");
+    legacy_database(&path, 6).await.close().await.unwrap();
+    let mut store = Store::open_existing(&path).await.unwrap();
+    let mut state = store.load().await.unwrap();
+    let providers = serde_json::json!([
+        {"id":"deepseek","api_key":"built-in-key"},
+        {"id":"native","api_key":"native-key","api_base":"https://native.test/v1/messages"},
+        {"id":"team","name":"研发网关","api_key":"header-key","api_base":"https://team.test/v1/chat/completions",
+            "auth":{"type":"header","name":"x-team-key"}},
+        {"id":"lab","api_key":"bearer-key","api_base":"https://lab.test/v1/responses",
+            "auth":{"type":"bearer"}}
+    ]);
+    state.providers = serde_json::from_value(providers.clone()).unwrap();
+    store.save(&state).await.unwrap();
+    store.close().await.unwrap();
+
+    let mut db = connect(&path).await;
+    let rows: Vec<(String, Option<String>, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT api_key, api_base, auth, name FROM providers ORDER BY rowid")
+            .fetch_all(&mut db)
+            .await
+            .unwrap();
+    let expected_rows = providers.as_array().unwrap();
+    assert_eq!(rows.len(), expected_rows.len());
+    for ((key, endpoint, auth, name), expected) in rows.into_iter().zip(expected_rows) {
+        assert_eq!(key, expected["api_key"].as_str().unwrap());
+        assert_eq!(endpoint.as_deref(), expected["api_base"].as_str());
+        assert_eq!(name.as_deref(), expected["name"].as_str());
+        let auth = auth.map(|raw| serde_json::from_str::<serde_json::Value>(&raw).unwrap());
+        assert_eq!(auth.as_ref(), expected.get("auth"));
+    }
+    db.close().await.unwrap();
+
+    let mut store = Store::open(&path, || unreachable!()).await.unwrap();
+    let mut loaded = store.load().await.unwrap();
+    assert_eq!(serde_json::to_value(&loaded.providers).unwrap(), providers);
+    assert_eq!(loaded.models[0].id, "team/private");
+    loaded.providers[2].name = Some("Research EU".into());
+    store.save(&loaded).await.unwrap();
+    store.close().await.unwrap();
+
+    let mut restarted = Store::open(&path, || unreachable!()).await.unwrap();
+    let loaded = restarted.load().await.unwrap();
+    let mut renamed = providers;
+    renamed[2]["name"] = "Research EU".into();
+    assert_eq!(serde_json::to_value(&loaded.providers).unwrap(), renamed);
+    assert_eq!(loaded.models[0].id, "team/private");
+}
+
+#[tokio::test]
+async fn malformed_or_oversized_custom_provider_metadata_leaves_the_database_untouched() {
+    for (auth, name) in [
+        (r#"{"type":"unknown"}"#.to_owned(), None),
+        ("null".to_owned(), None),
+        (
+            r#"{"type":"bearer"}"#.to_owned() + &" ".repeat(MAX_CONFIG_BYTES),
+            None,
+        ),
+        (
+            r#"{"type":"bearer"}"#.to_owned(),
+            Some("x".repeat(MAX_CONFIG_BYTES)),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.db");
+        Store::open(&path, || "client-key".into())
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+        let mut db = connect(&path).await;
+        sqlx::query(
+            "INSERT INTO providers (id, api_key, api_base, auth, name)
+             VALUES ('team', 'team-key', 'https://team.test/v1/chat/completions', ?, ?)",
+        )
+        .bind(auth)
+        .bind(name)
+        .execute(&mut db)
+        .await
+        .unwrap();
+        db.close().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Store::open_existing(&path).await,
+            Err(openlynx_control::Error::Schema)
+        ));
+        assert!(matches!(
+            Store::open(&path, || unreachable!()).await,
+            Err(openlynx_control::Error::Schema)
+        ));
+        assert!(std::fs::read(&path).unwrap() == before);
+    }
+}
+
+#[tokio::test]
+async fn legacy_provider_snapshots_at_the_size_limit_can_be_upgraded_and_reopened() {
+    for (version, old_snapshot) in [
+        (
+            5,
+            r#"{"providers":[{"id":"deepseek","api_key":""}],"models":[],"mcps":[],"keys":{"default":"original-key"}}"#,
+        ),
+        (
+            6,
+            concat!(
+                r#"{"providers":[{"id":"deepseek","api_key":""},"#,
+                r#"{"id":"team","api_key":"saved-team-key","api_base":"https://team.test/v1/chat/completions","auth":{"type":"header","name":"x-team-key"}}],"#,
+                r#""models":[{"id":"team/private","api_base":null,"api_key":null}],"mcps":[],"keys":{"default":"original-key"}}"#,
+            ),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gateway.db");
+        let mut db = legacy_database(&path, version).await;
+        let key_len = MAX_CONFIG_BYTES - old_snapshot.len();
+        sqlx::query("UPDATE providers SET api_key = printf('%.*c', ?, 'x') WHERE id = 'deepseek'")
+            .bind(key_len as i64)
+            .execute(&mut db)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+
+        for _ in 0..2 {
+            let mut store = Store::open(&path, || unreachable!()).await.unwrap();
+            assert_eq!(
+                store.load().await.unwrap().providers[0].api_key.len(),
+                key_len
+            );
+            store.close().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn all_resources_roundtrip_and_invalid_replacement_keeps_the_previous_state() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("gateway.db");
@@ -488,6 +686,9 @@ async fn all_resources_roundtrip_and_invalid_replacement_keeps_the_previous_stat
     state.providers.push(Provider {
         id: "deepseek".into(),
         api_key: "env.LITERAL".into(),
+        api_base: None,
+        auth: None,
+        name: None,
     });
     state.models.push(Model {
         id: "deepseek/chat".into(),
@@ -585,16 +786,21 @@ async fn refuses_oversize_durable_resources_and_save_before_replacing_rows() {
     let mut state = store.load().await.unwrap();
     state.providers.push(Provider {
         id: "deepseek".into(),
-        api_key: "x".repeat(openlynx_config::gateway::MAX_CONFIG_BYTES),
+        api_key: "x".repeat(MAX_CONFIG_BYTES),
+        api_base: None,
+        auth: None,
+        name: None,
     });
     assert!(store.save(&state).await.is_err());
     assert!(store.load().await.unwrap().providers.is_empty());
     store.close().await.unwrap();
     let mut db = connect(&path).await;
-    sqlx::query("INSERT INTO providers VALUES ('oversized', printf('%.*c', 2097152, 'x'))")
-        .execute(&mut db)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO providers (id, api_key) VALUES ('oversized', printf('%.*c', 2097152, 'x'))",
+    )
+    .execute(&mut db)
+    .await
+    .unwrap();
     db.close().await.unwrap();
     assert!(
         Store::open(&path, || panic!("key was already issued"))
@@ -731,7 +937,7 @@ async fn concurrent_first_starts_have_one_owner_and_one_durable_key() {
 async fn altered_branded_schema_preserves_data_and_refuses_bootstrap() {
     for alter in [
         "ALTER TABLE providers ADD COLUMN notes TEXT;
-         INSERT INTO providers VALUES ('deepseek', 'secret', 'must survive');",
+         INSERT INTO providers (id, api_key, notes) VALUES ('deepseek', 'secret', 'must survive');",
         "DROP TABLE keys; CREATE TABLE keys (id TEXT, verifier BLOB) STRICT;",
         "PRAGMA user_version = 2; DROP TABLE keys;
          CREATE TABLE keys (id TEXT PRIMARY KEY, verifier BLOB NOT NULL UNIQUE CHECK (length(verifier) = 32)) STRICT;

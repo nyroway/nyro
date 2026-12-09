@@ -20,9 +20,12 @@ interface Summary {
 }
 
 export type ResourceKind = "models" | "providers" | "mcps" | "keys";
+export type ProviderAuth = { type: "bearer" } | { type: "header"; name: string };
 export interface Resource {
   id: string;
+  name?: string | null;
   api_base?: string | null;
+  auth?: ProviderAuth | null;
   has_api_key?: boolean;
   has_url_query?: boolean;
   url?: string;

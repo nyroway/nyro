@@ -1,14 +1,14 @@
 import { useId, useState } from "react";
 import { Search } from "lucide-react";
-import type { CatalogProvider, Resource } from "./api";
+import type { Resource } from "./api";
 import type { Copy } from "./copy";
 import { ProviderKeyForm } from "./provider-key-form";
 import { ProviderTile } from "./provider-logo";
+import { providerLabel, type ProviderOption } from "./resource-fields";
 import { ResourceForm } from "./resource-form";
 
 interface AddModelsProps {
-  catalog: CatalogProvider[];
-  credentials: Resource[];
+  providers: ProviderOption[];
   models: Resource[];
   initialProviderId?: string;
   busy: boolean;
@@ -20,21 +20,20 @@ interface AddModelsProps {
   onClearError: () => void;
 }
 
-export function AddModels({ catalog, credentials, models, initialProviderId, busy, c, onConnect, onAdd, onCustom, onCancel, onClearError }: AddModelsProps) {
+export function AddModels({ providers, models, initialProviderId, busy, c, onConnect, onAdd, onCustom, onCancel, onClearError }: AddModelsProps) {
   const baseId = useId();
   const [tab, setTab] = useState<"catalog" | "custom">("catalog");
   const [filter, setFilter] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const configured = new Set(credentials.map(row => row.id));
   const existing = new Set(models.map(row => row.id));
   const pending = selected.filter(id => !existing.has(id));
-  const [providerId, setProviderId] = useState(initialProviderId ?? catalog.find(p => configured.has(p.id))?.id ?? catalog[0]?.id);
-  const provider = catalog.find(p => p.id === providerId);
+  const [selectedProvider, setProviderId] = useState(initialProviderId ?? providers[0]?.id);
+  const provider = providers.find(p => p.id === selectedProvider) ?? providers[0];
   const term = filter.trim().toLowerCase();
-  const visible = catalog.filter(p => !term || p.name.toLowerCase().includes(term) || p.id.includes(term));
+  const visible = providers.filter(p => !term || p.name.toLowerCase().includes(term) || p.id.includes(term));
   const groups = [
-    { label: c.configured, items: visible.filter(p => configured.has(p.id)) },
-    { label: c.availableProviders, items: visible.filter(p => !configured.has(p.id)) },
+    { label: c.configured, items: visible.filter(p => p.credential) },
+    { label: c.availableProviders, items: visible.filter(p => !p.credential) },
   ];
   function switchProvider(id: string) {
     setProviderId(id);
@@ -77,13 +76,14 @@ export function AddModels({ catalog, credentials, models, initialProviderId, bus
                 <p>{label}</p>
                 {items.map(p => {
                   const count = pending.filter(id => id.startsWith(p.id + "/")).length;
+                  const label = providerLabel(p);
                   return (
-                    <button type="button" key={p.id} className="p-opt" aria-label={p.name} aria-pressed={p.id === providerId} disabled={busy}
+                    <button type="button" key={p.id} className="p-opt" aria-label={label} title={label} aria-pressed={p.id === provider?.id} disabled={busy}
                       onClick={() => switchProvider(p.id)}>
-                      <ProviderTile provider={p.id} size="sm" /><span>{p.name}</span>
+                      <ProviderTile provider={p.id} kind={p.credential?.api_base ? "custom" : "model"} size="sm" /><span>{label}</span>
                       {count > 0
                         ? <small aria-label={c.selectedModels.replace("{n}", String(count))}>{count}</small>
-                        : configured.has(p.id) && <i aria-hidden="true" />}
+                        : p.credential && <i aria-hidden="true" />}
                     </button>
                   );
                 })}
@@ -93,13 +93,13 @@ export function AddModels({ catalog, credentials, models, initialProviderId, bus
           </div>
           <div className="mobile-provider resource-fields">
             <label>{c.provider}
-              <select value={providerId ?? ""} disabled={busy} onChange={event => switchProvider(event.target.value)}>
-                {catalog.map(p => <option value={p.id} key={p.id}>{p.name}</option>)}
+              <select value={provider?.id ?? ""} disabled={busy} onChange={event => switchProvider(event.target.value)}>
+                {providers.map(p => <option value={p.id} key={p.id}>{providerLabel(p)}</option>)}
               </select>
             </label>
           </div>
           {provider ? (
-            <ProviderModels key={provider.id} provider={provider} configured={configured.has(provider.id)} existing={existing}
+            <ProviderModels key={provider.id} provider={provider} existing={existing}
               selected={pending} busy={busy} c={c} onSelect={updateSelection} onConnect={key => onConnect(provider.id, key)} />
           ) : <p className="picker-empty">{c.noResources}</p>}
         </div>
@@ -115,15 +115,14 @@ export function AddModels({ catalog, credentials, models, initialProviderId, bus
         </footer>
       </div>
       <div role="tabpanel" id={baseId + "custom-panel"} aria-labelledby={baseId + "custom"} hidden={tab !== "custom"}>
-        <ResourceForm kind="models" rows={models} catalog={catalog} busy={busy} c={c} onSave={onCustom} cancel={onCancel} />
+        <ResourceForm kind="models" providers={providers} busy={busy} c={c} onSave={onCustom} cancel={onCancel} />
       </div>
     </>
   );
 }
 
-function ProviderModels({ provider, configured, existing, selected, busy, c, onSelect, onConnect }: {
-  provider: CatalogProvider;
-  configured: boolean;
+function ProviderModels({ provider, existing, selected, busy, c, onSelect, onConnect }: {
+  provider: ProviderOption;
   existing: Set<string>;
   selected: string[];
   busy: boolean;
@@ -132,13 +131,14 @@ function ProviderModels({ provider, configured, existing, selected, busy, c, onS
   onConnect: (secret: string) => void;
 }) {
   const [search, setSearch] = useState("");
+  const configured = Boolean(provider.credential);
   const input = search.trim();
   const term = input.toLowerCase();
   const prefix = provider.id + "/";
   const picked = new Set(selected);
-  const names = new Set(provider.models);
+  const names = new Set(provider.catalog?.models ?? provider.addedModels);
   const manuallySelected = selected.filter(id => id.startsWith(prefix)).map(id => id.slice(prefix.length)).filter(name => !names.has(name));
-  const matches = [...provider.models, ...manuallySelected].filter(name => name.toLowerCase().includes(term));
+  const matches = [...names, ...manuallySelected].filter(name => name.toLowerCase().includes(term));
   const unlisted = input && !names.has(input) && !manuallySelected.includes(input);
   const selectableIds = matches.map(name => prefix + name).filter(id => !existing.has(id));
   const allSelected = selectableIds.length > 0 && selectableIds.every(id => picked.has(id));
@@ -159,8 +159,11 @@ function ProviderModels({ provider, configured, existing, selected, busy, c, onS
   return (
     <section className="picker-models">
       <div className="picker-provider-head">
-        <ProviderTile provider={provider.id} size="lg" />
-        <div><h3>{provider.name}</h3><small>{c.modelsInCatalog(provider.models.length)}</small></div>
+        <ProviderTile provider={provider.id} kind={provider.credential?.api_base ? "custom" : "model"} size="lg" />
+        <div><h3>{provider.name}</h3><small>
+          {provider.catalog ? c.modelsInCatalog(provider.catalog.models.length) : c.modelsAdded(provider.addedModels.length)}
+          {provider.credential?.api_base && provider.name !== provider.id && ` · ${provider.id}`}
+        </small></div>
         <span className={"chip " + (configured ? "ok" : "warn")}><i />{configured ? c.configured : c.needsKeyBadge}</span>
       </div>
       {!configured && <div className="picker-connect">
@@ -170,15 +173,18 @@ function ProviderModels({ provider, configured, existing, selected, busy, c, onS
       <div className="model-search-row">
         <label className="picker-search">
           <Search aria-hidden="true" />
-          <input type="search" aria-label={c.filterModelId} placeholder={c.filterModelId}
+          <input type="search" aria-label={provider.catalog ? c.filterModelId : c.upstreamModelId}
+            placeholder={provider.catalog ? c.filterModelId : c.upstreamModelId}
             value={search} onChange={event => setSearch(event.target.value)} spellCheck={false} />
         </label>
-        <button type="button" className="button sm" disabled={busy || !configured || !selectableIds.length}
-          onClick={() => onSelect(selectableIds, !allSelected)}>{allSelected ? c.deselectAll : c.selectAll}</button>
+        {provider.catalog && (
+          <button type="button" className="button sm" disabled={busy || !configured || !selectableIds.length}
+            onClick={() => onSelect(selectableIds, !allSelected)}>{allSelected ? c.deselectAll : c.selectAll}</button>
+        )}
       </div>
       <div className="picker-list">
         {matches.map(name => option(name, !names.has(name)))}
-        {unlisted ? option(input, true) : !matches.length && <p className="picker-empty">{c.noResources}</p>}
+        {unlisted ? option(input, true) : !matches.length && <p className="picker-empty">{provider.catalog ? c.noResources : c.modelIdHint}</p>}
       </div>
     </section>
   );

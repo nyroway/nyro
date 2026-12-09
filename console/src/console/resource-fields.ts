@@ -6,6 +6,38 @@ export function modelName(id: string) {
   return { provider: slash < 0 ? "openlynx" : id.slice(0, slash), name: id.slice(slash + 1) };
 }
 
+export interface ProviderOption {
+  id: string;
+  name: string;
+  catalog?: CatalogProvider;
+  credential?: Resource;
+  addedModels: string[];
+}
+
+export function providerLabel(provider: ProviderOption) {
+  return provider.credential?.api_base && provider.name !== provider.id ? `${provider.name} (${provider.id})` : provider.name;
+}
+
+export function providerOptions(catalog: CatalogProvider[], credentials: Resource[], models: Resource[]) {
+  const options = new Map<string, ProviderOption>();
+  for (const item of catalog) {
+    options.set(item.id, { id: item.id, name: item.name, catalog: item, addedModels: [] });
+  }
+  for (const credential of credentials) {
+    const option = options.get(credential.id);
+    if (option) option.credential = credential;
+    else {
+      const name = (credential.api_base && credential.name?.trim()) || credential.id;
+      options.set(credential.id, { id: credential.id, name, credential, addedModels: [] });
+    }
+  }
+  for (const model of models) {
+    const { provider, name } = modelName(model.id);
+    options.get(provider)?.addedModels.push(name);
+  }
+  return [...options.values()].sort((a, b) => Number(Boolean(b.credential)) - Number(Boolean(a.credential)));
+}
+
 interface ResourceView {
   title: string;
   subtitle: string;
@@ -13,23 +45,27 @@ interface ResourceView {
   details: [string, string | string[]][];
 }
 
-export function viewResource(kind: ResourceKind, row: Resource, catalog: CatalogProvider[], c: Copy, localModels?: Resource[]): ResourceView {
+export function viewResource(kind: ResourceKind, row: Resource, providers: ProviderOption[], c: Copy): ResourceView {
   if (kind === "models") {
     const { provider, name } = modelName(row.id);
     const custom = provider === "openlynx";
-    const source = custom ? c.custom : catalog.find(p => p.id === provider)?.name ?? provider;
+    const source = custom ? c.custom : providers.find(p => p.id === provider)?.name ?? provider;
     return { title: name, subtitle: row.id, columns: [source, row.api_base ?? c.inherited],
       details: [[c.configId, row.id], [c.publicName, name], [c.source, source],
         [c.upstreamEndpoint, row.api_base ?? c.inherited], [c.upstreamKey, custom ? c.configured : c.inherited]] };
   }
   if (kind === "providers") {
-    const provider = catalog.find(p => p.id === row.id);
-    const models = provider?.models ?? [];
-    const added = (localModels ?? []).map(model => modelName(model.id)).filter(model => model.provider === row.id).map(model => model.name);
-    return { title: provider?.name ?? row.id, subtitle: row.id,
-      columns: [c.configured, models],
-      details: [["ID", row.id], [c.upstreamKey, c.configured], [c.addedModels, added.length ? added : c.modelsAdded(0)],
-        [c.availableModels, models.length ? models : "—"]] };
+    const provider = providers.find(p => p.id === row.id);
+    const added = provider?.addedModels ?? [];
+    const details: ResourceView["details"] = [[c.providerId, row.id]];
+    if (row.api_base) {
+      const auth = row.auth;
+      const method = auth?.type === "header" ? auth.name : auth?.type === "bearer" ? c.bearer : c.protocolDefault;
+      details.push([c.upstreamEndpoint, row.api_base], [c.authentication, method]);
+    }
+    details.push([c.upstreamKey, c.configured], [c.addedModels, added.length ? added : c.modelsAdded(0)]);
+    if (provider?.catalog) details.push([c.availableModels, provider.catalog.models.length ? provider.catalog.models : "—"]);
+    return { title: provider?.name ?? row.id, subtitle: row.id, columns: [c.configured, added], details };
   }
   if (kind === "mcps") {
     const endpoint = "/mcp/" + encodeURIComponent(row.id);

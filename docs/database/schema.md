@@ -1,18 +1,19 @@
 # OpenLynx SQLite schema
 
-## Personal SQLite gateway, schema version 5
+## Personal SQLite gateway, schema version 7
 
-
-`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 5`, and verifies the identity, tables and indexes on reopen. Starting the gateway with a verified version 3 or 4 database adds the missing settings columns in one transaction and preserves existing data. An offline password change on either version commits this upgrade together with the change. For earlier development schemas, select a fresh path with `--database`. [Schema and storage code](../../crates/openlynx-control/src/personal.rs)
+`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 7`, and verifies the identity, tables and indexes on reopen. On startup, the gateway upgrades verified databases from versions 3, 4, 5 and 6 by adding the missing columns in one transaction. Existing providers start with a NULL display name. Version 6 custom providers retain their endpoint and authentication. An offline password change commits the upgrade together with the new verifier or its removal. For earlier development schemas, select a fresh path with `--database`. [Schema and storage code](../../crates/openlynx-control/src/personal.rs)
 
 The four resource tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 
 | Table | Other columns | Stored values |
 |---|---|---|
-| `providers` | `api_key TEXT NOT NULL` | Literal upstream key for a built-in provider |
+| `providers` | `api_key TEXT NOT NULL`, `api_base TEXT`, `auth TEXT`, `name TEXT` | Literal upstream key, complete custom endpoint, optional authentication override and optional custom display name |
 | `models` | `api_base TEXT`, `api_key TEXT` | Nullable complete endpoint and upstream key for a custom model |
 | `mcps` | `url TEXT NOT NULL`, `api_key TEXT`, `allowed_tools TEXT NOT NULL` | Streamable HTTP endpoint, optional bearer token and a JSON array of permitted tool names |
 | `keys` | `secret TEXT NOT NULL UNIQUE CHECK (length(secret) > 0)` | Client key value, available for copying in the local console |
+
+Built-in providers store NULL in `api_base`, `auth` and `name`. A custom provider uses its protocol's default authentication when `auth` is NULL. An explicit override stores JSON such as `{"type":"bearer"}` or `{"type":"header","name":"x-api-key"}` and reads the credential from `api_key`. Models reference `providers.id`, so changing `providers.name` preserves their bindings.
 
 The first transaction creates the schema and saves the generated default client key. The database and its backups contain both client keys and upstream credentials in plaintext. Restrict access to these files to the gateway owner. The gateway compiles client keys into an in-memory authentication index when it activates the configuration. [Local resource API](../standalone/rust-serve.md#managing-resources)
 

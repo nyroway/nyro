@@ -47,7 +47,7 @@ impl EndpointPath {
             .rsplit_once("/models/")
     }
 
-    /// A catalog URL can specify the model segment from the validated backend binding.
+    /// A provider URL can take its model segment from the validated backend binding.
     pub fn uses_backend_model(&self) -> bool {
         matches!(self.gemini_target(), Some((_, "%7Bmodel%7D" | "{model}")))
     }

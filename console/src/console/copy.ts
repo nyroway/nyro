@@ -99,7 +99,7 @@ const zh: Copy = {
   setupTitle: "工作站配置进度",
   setupProgress: "已完成 {done} / {total}",
   setupComplete: "基础配置已全部就绪。",
-  stepProvider: "连接内置厂商",
+  stepProvider: "连接厂商",
   stepModel: "添加可用模型",
   stepKey: "创建客户端密钥",
   stepRequest: "发出第一条请求",

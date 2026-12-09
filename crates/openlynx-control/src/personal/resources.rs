@@ -69,22 +69,33 @@ pub fn edit(
 ) -> Result<Option<Value>, Error> {
     match kind {
         Kind::Providers => {
-            if let Some(id) = previous_id
-                && state.providers.iter().any(|p| p.id == id)
-                && value.as_ref().and_then(|v| v["id"].as_str()) != Some(id)
-                && state.models.iter().any(|m| {
-                    m.id.split_once('/')
-                        .is_some_and(|(provider, _)| provider == id)
-                })
+            if let Some(current) =
+                previous_id.and_then(|id| state.providers.iter().find(|p| p.id == id))
             {
-                return Err(Error::Referenced);
+                let next_id = value.as_ref().and_then(|v| v["id"].as_str());
+                if next_id != Some(current.id.as_str())
+                    && state.models.iter().any(|m| {
+                        m.id.split_once('/')
+                            .is_some_and(|(provider, _)| provider == current.id)
+                    })
+                {
+                    return Err(Error::Referenced);
+                }
+                if let (Some(fields), Some(id)) =
+                    (value.as_ref().and_then(Value::as_object), next_id)
+                    && !fields.contains_key("api_key")
+                {
+                    current
+                        .validate_retained_key(id, fields.get("api_base").and_then(Value::as_str))
+                        .map_err(Error::InvalidResource)?;
+                }
             }
             edit_rows(
                 &mut state.providers,
                 previous_id,
                 value,
                 |r| &r.id,
-                "Expected a provider with string fields id and api_key.",
+                "Expected a provider with id and api_key. Custom providers require api_base and accept optional name and auth.",
             )
         }
         Kind::Models => edit_rows(
@@ -241,6 +252,74 @@ fn edit_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_edits_retain_secrets_only_at_the_same_destination() {
+        let mut state = StoredConfig::default();
+        let endpoint = "https://lab.example/v1/messages";
+        let original = format!("{endpoint}?token=query-secret");
+        let auth = json!({"type": "header", "name": "X-Lab-Key"});
+        let view = edit(
+            &mut state,
+            Kind::Providers,
+            None,
+            Some(json!({"id":"lab","api_base":original,"api_key":"old-key","auth":auth})),
+            || unreachable!(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            view,
+            json!({"id":"lab","api_base":endpoint,"auth":auth,"has_api_key":true,"has_url_query":true})
+        );
+        assert_eq!(list(&state, Kind::Providers), vec![view.clone()]);
+        let update = |state: &mut StoredConfig, value| {
+            edit(
+                state,
+                Kind::Providers,
+                Some("lab"),
+                Some(value),
+                || unreachable!(),
+            )
+        };
+        update(&mut state, view).unwrap();
+        assert_eq!(
+            state.providers[0].api_base.as_deref(),
+            Some(original.as_str())
+        );
+        let other = "https://another.example/v1/messages";
+        for value in [
+            json!({"id":"other","api_base":endpoint}),
+            json!({"id":"lab","api_base":other}),
+            json!({"id":"lab","api_base":"http://lab.example/v1/messages"}),
+            json!({"id":"lab","api_base":"https://lab.example:8443/v1/messages"}),
+        ] {
+            assert!(matches!(
+                update(&mut state, value),
+                Err(Error::InvalidResource(_))
+            ));
+        }
+        let invalid = json!({"id":"lab","api_base":"https://lab.example/v1?token=private-marker"});
+        let Err(Error::InvalidResource(message)) = update(&mut state, invalid) else {
+            panic!("invalid endpoint must be rejected");
+        };
+        assert!(message.contains("api_base"), "{message}");
+        assert!(!message.contains("private-marker"));
+        assert_eq!(state.providers[0].api_key, "old-key");
+        update(
+            &mut state,
+            json!({"id":"lab","api_base":"https://lab.example:443/new/messages"}),
+        )
+        .unwrap();
+        assert_eq!(state.providers[0].api_key, "old-key");
+        update(
+            &mut state,
+            json!({"id":"lab","api_base":other,"api_key":"new-key"}),
+        )
+        .unwrap();
+        assert_eq!(state.providers[0].api_key, "new-key");
+        assert_eq!(state.providers[0].api_base.as_deref(), Some(other));
+    }
 
     #[test]
     fn redacted_model_can_be_edited_without_transferring_its_query() {

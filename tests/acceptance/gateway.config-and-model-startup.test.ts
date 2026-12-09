@@ -120,3 +120,40 @@ test('YAML and one-model startup serve the configured model and isolate headless
     assert.equal(await readFile(join(data, 'client.key'), 'utf8'), 'legacy-test-key\n');
   }));
 });
+
+test('custom YAML providers with and without a display name use native or Bearer Messages credentials', async () => {
+  const calls: unknown[][] = [];
+  await withTempDir('openlynx-custom-yaml', dir => withUpstream((req, res, body) => {
+    calls.push([req.url, body.model, req.headers['x-api-key'], req.headers.authorization]);
+    replyJson(res, { id: 'msg', type: 'message', role: 'assistant', model: body.model,
+      content: [{ type: 'text', text: body.model }], stop_reason: 'end_turn', stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 } });
+  }, async url => {
+    const config = join(dir, 'gateway.yaml');
+    await writeFile(config, `providers:
+  - id: native
+    name: Research Messages
+    api_base: ${url}/native/v1/messages
+    api_key: env.OPENLYNX_FIXTURE_KEY
+  - id: proxy
+    api_base: ${url}/proxy/v1/messages
+    api_key: bearer-fixture-key
+    auth: {type: bearer}
+models: [{id: native/model-a}, {id: proxy/team/model-b}]
+keys: [{id: client, key: ${yamlKey}}]
+`);
+    const port = await freePort();
+    await withGateway(dir, 'custom', ['--config', config, '--listen', `127.0.0.1:${port}`], async () => {
+      await waitReady(port);
+      for (const model of ['model-a', 'team/model-b']) {
+        const response = await request(port, 'POST', '/v1/chat/completions',
+          { model, max_tokens: 16, messages: [{ role: 'user', content: 'Hello' }] }, { key: yamlKey });
+        assert.equal(response.model, model);
+      }
+      assert.deepEqual(calls, [
+        ['/native/v1/messages', 'model-a', upstreamKey, undefined],
+        ['/proxy/v1/messages', 'team/model-b', undefined, 'Bearer bearer-fixture-key'],
+      ]);
+    }, { OPENLYNX_FIXTURE_KEY: upstreamKey });
+  }));
+});
