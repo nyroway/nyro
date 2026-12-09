@@ -9,7 +9,10 @@ import {
   type CatalogProvider, type Resource, type ResourceKind,
 } from "./api";
 import type { Copy } from "./copy";
-import { Drawer } from "./drawer";
+import { AddModels } from "./add-models";
+import { Dialog } from "./dialog";
+import { ProviderCards } from "./provider-cards";
+import { ProviderKeyForm } from "./provider-key-form";
 import { ProviderTile } from "./provider-logo";
 import { QueryError } from "./request-logs";
 import { modelName, viewResource } from "./resource-fields";
@@ -18,19 +21,10 @@ import { useToast } from "./toast-context";
 
 type Selection =
   | { mode: "create" }
+  | { mode: "addModels"; providerId?: string }
+  | { mode: "connect"; provider: CatalogProvider }
   | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
   | { mode: "copy"; row: Resource; secret: string };
-
-function ModelPreview({ models, c }: { models: string[]; c: Copy }) {
-  const shown = models.slice(0, 2);
-  const more = models.length - shown.length;
-  return (
-    <>
-      <span className="model-preview">{shown.join(", ") || "—"}</span>
-      {more > 0 && <small className="model-more">{c.moreModels.replace("{n}", String(more))}</small>}
-    </>
-  );
-}
 
 async function copyClientKey(id: string, signal: AbortSignal) {
   const contents = getKeySecret(id, signal).then(key => new Blob([key], { type: "text/plain" }));
@@ -70,28 +64,32 @@ export function Resources({ kind, c, catalogRefresh }: {
   const list = useQuery({ queryKey: ["console", "list", kind], queryFn: ({ signal }) => listResources(kind, signal) });
   const modelSection = kind === "models" || kind === "providers";
   const catalog = useQuery({ queryKey: catalogKey, queryFn: ({ signal }) => getCatalog(signal), enabled: modelSection });
-  const configuredProviders = useQuery({
-    queryKey: ["console", "provider-creds"],
-    queryFn: ({ signal }) => listResources("providers", signal),
-    enabled: kind === "models" && selection?.mode === "create",
+  const relatedKind = kind === "providers" ? "models" : "providers";
+  const related = useQuery({
+    queryKey: ["console", "list", relatedKind],
+    queryFn: ({ signal }) => listResources(relatedKind, signal),
+    enabled: modelSection,
   });
 
   const config = {
-    models: { title: c.models, description: c.modelsIntro, add: c.addModel, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
-    providers: { title: c.providers, description: c.providersIntro, add: c.addProvider, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
+    models: { title: c.models, description: c.modelsIntro, add: c.addModels, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
+    providers: { title: c.providers, description: c.providersIntro, add: c.addModels, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
     mcps: { title: c.mcpServers, description: c.mcpIntro, add: c.addServer, icon: Plug, headers: [c.server, c.allowedTools, c.upstreamUrl] },
     keys: { title: c.keys, description: c.keysIntro, add: c.addKey, icon: KeyRound, headers: [c.keyId, c.keyAccess, c.clientKey] },
   }[kind];
 
   const rows = list.data ?? [];
   const providers = catalog.data ?? [];
+  const models = kind === "models" ? rows : related.data ?? [];
+  const credentials = kind === "providers" ? rows : related.data ?? [];
   const term = search.trim().toLowerCase();
-  const entries = rows
+  const entries = kind === "providers" ? [] : rows
     .map(row => ({ row, view: viewResource(kind, row, providers, c) }))
     .filter(({ row, view }) => !term || [row.id, view.title, ...view.columns].flat().some(value => value.toLowerCase().includes(term)));
   const row = selection && "row" in selection ? selection.row : undefined;
-  const detail = row && viewResource(kind, row, providers, c);
-  const failed = [list, ...(modelSection ? [catalog] : [])].find(query => query.isError);
+  const detail = row && viewResource(kind, row, providers, c, models);
+  const queries = modelSection ? [list, catalog, related] : [list];
+  const failed = queries.find(query => query.isError);
   const origin = import.meta.env.DEV ? import.meta.env.DEV_GATEWAY_ORIGIN : window.location.origin;
 
   function open(next: Selection | null) {
@@ -122,14 +120,14 @@ export function Resources({ kind, c, catalogRefresh }: {
     }
   }
 
-  async function write(operation: () => Promise<Resource | void>, toastMessage?: string) {
+  async function write(operation: () => Promise<Resource | void>, toastMessage?: string, closeOnSave = true) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
       await operation();
       setCopied(null);
-      select(null);
+      if (closeOnSave) select(null);
       if (toastMessage) notify(toastMessage);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -139,19 +137,22 @@ export function Resources({ kind, c, catalogRefresh }: {
     }
   }
 
-  async function connectProviderInline(providerId: string, apiKey: string) {
-    await saveResource("providers", undefined, { id: providerId, api_key: apiKey });
-    await client.invalidateQueries({ queryKey: ["console", "provider-creds"] });
-    void client.invalidateQueries({ queryKey: ["console", "list", "providers"] });
-    void client.invalidateQueries({ queryKey: ["console", "resources"] });
-    notify(c.connectedBadge);
+  async function createResource(kind: "providers" | "models", body: object) {
+    const added = await saveResource(kind, undefined, body);
+    const queryKey = ["console", "list", kind];
+    await client.cancelQueries({ queryKey, exact: true });
+    client.setQueryData<Resource[]>(queryKey, current => [...(current ?? []).filter(row => row.id !== added.id), added]);
+  }
+
+  function connectProvider(id: string, api_key: string) {
+    return write(() => createResource("providers", { id, api_key }), undefined, false);
   }
 
   async function batchAddModels(ids: string[]) {
     if (!ids.length) return;
     await write(async () => {
       for (const modelId of ids) {
-        await saveResource("models", undefined, { id: modelId });
+        await createResource("models", { id: modelId });
       }
     }, c.saved);
   }
@@ -160,9 +161,6 @@ export function Resources({ kind, c, catalogRefresh }: {
     if (kind === "models") {
       const ns = modelName(itemRow.id).provider;
       return <ProviderTile provider={ns} kind={ns === "openlynx" ? "custom" : "model"} />;
-    }
-    if (kind === "providers") {
-      return <ProviderTile provider={itemRow.id} kind="model" />;
     }
     if (kind === "mcps") {
       return <ProviderTile provider={`${itemRow.id} ${itemRow.url ?? ""}`} kind="mcp" />;
@@ -189,7 +187,7 @@ export function Resources({ kind, c, catalogRefresh }: {
           <p>{config.description}</p>
         </div>
         <div className="actions">
-          {kind === "providers" && (
+          {modelSection && (
             <button
               type="button"
               className="button"
@@ -203,8 +201,8 @@ export function Resources({ kind, c, catalogRefresh }: {
           <button
             type="button"
             className="button primary"
-            disabled={!list.data || (modelSection && !catalog.data) || busy}
-            onClick={() => open({ mode: "create" })}
+            disabled={!list.data || (modelSection && (!catalog.data || !related.data)) || busy}
+            onClick={() => open({ mode: modelSection ? "addModels" : "create" })}
           >
             <Plus />{config.add}
           </button>
@@ -229,10 +227,10 @@ export function Resources({ kind, c, catalogRefresh }: {
             onChange={e => setSearch(e.target.value)}
           />
         </label>
-        {kind === "providers" && (
+        {modelSection && (
           <span role="status" className="toolbar-status">{catalogRefresh.isSuccess && c.catalogRefreshed}</span>
         )}
-        {kind === "providers" && catalogRefresh.isError && (
+        {modelSection && catalogRefresh.isError && (
           <span role="alert" className="form-error" style={{ marginTop: 0 }}>
             {catalogRefresh.error instanceof ConsoleApiError && catalogRefresh.error.code === "catalog_refresh_in_progress"
               ? c.catalogRefreshInProgress
@@ -245,15 +243,26 @@ export function Resources({ kind, c, catalogRefresh }: {
 
       {failed?.error ? (
         <QueryError error={failed.error} retry={() => void failed.refetch()} c={c} />
-      ) : list.isPending || (modelSection && catalog.isPending) ? (
+      ) : queries.some(query => query.isPending) ? (
         <p className="loading" role="status">{c.loading}</p>
+      ) : kind === "providers" ? (
+        <ProviderCards
+          catalog={providers}
+          credentials={rows}
+          models={models}
+          term={term}
+          c={c}
+          onConnect={provider => open({ mode: "connect", provider })}
+          onBrowse={providerId => open({ mode: "addModels", providerId })}
+          onManage={row => open({ mode: "detail", row })}
+        />
       ) : kind === "models" && entries.length > 0 ? (
         <div className="group-stack">
           {modelGroups.map(([ns, groupEntries]) => {
             const isCustom = ns === "openlynx";
             const providerInfo = providers.find(p => p.id === ns);
             const groupTitle = isCustom ? c.noModelsInGroup : (providerInfo?.name ?? ns);
-            const hasCred = configuredProviders.data?.some(p => p.id === ns);
+            const hasCred = credentials.some(p => p.id === ns);
             return (
               <div key={ns} className="group-card">
                 <div className="group-head">
@@ -263,9 +272,9 @@ export function Resources({ kind, c, catalogRefresh }: {
                     <small>{(groupEntries.length === 1 ? c.modelCountOne : c.modelsCount).replace("{n}", String(groupEntries.length))}</small>
                   </div>
                   <div className="group-right">
-                    {!isCustom && configuredProviders.data && (
+                    {!isCustom && (
                       <span className={"chip " + (hasCred ? "ok" : "warn")}>
-                        <i />{hasCred ? c.connectedBadge : c.needsKeyBadge}
+                        <i />{hasCred ? c.configured : c.needsKeyBadge}
                       </span>
                     )}
                   </div>
@@ -352,15 +361,13 @@ export function Resources({ kind, c, catalogRefresh }: {
                         >
                           {renderIcon(itemRow)}
                           <span>
-                            <strong className={kind === "providers" ? undefined : "mono"}>{view.title}</strong>
+                            <strong className="mono">{view.title}</strong>
                             {view.subtitle && <small>{view.subtitle}</small>}
                           </span>
                         </button>
                       </td>
                       <td className={kind === "keys" ? "optional-col" : undefined}>
-                        {kind === "providers" ? (
-                          <span className="chip ok"><i />{view.columns[0]}</span>
-                        ) : kind === "mcps" ? (
+                        {kind === "mcps" ? (
                           <span className="chip mono">{c.toolsCount.replace("{n}", view.columns[0])}</span>
                         ) : (
                           <span className="chip">{view.columns[0]}</span>
@@ -382,11 +389,7 @@ export function Resources({ kind, c, catalogRefresh }: {
                         </td>
                       ) : (
                         <td className="optional-col">
-                          {Array.isArray(view.columns[1]) ? (
-                            <ModelPreview models={view.columns[1]} c={c} />
-                          ) : (
-                            <span className="mono" style={{ color: "var(--text-2)", fontSize: "12.5px" }}>{view.columns[1]}</span>
-                          )}
+                          <span className="mono" style={{ color: "var(--text-2)", fontSize: "12.5px" }}>{view.columns[1]}</span>
                         </td>
                       )}
                       <td><ChevronRight aria-hidden="true" /></td>
@@ -405,9 +408,13 @@ export function Resources({ kind, c, catalogRefresh }: {
       )}
 
       {selection && (
-        <Drawer
-          wide={selection.mode === "create" && kind === "models"}
+        <Dialog
+          key={selection.mode}
+          layout={selection.mode === "addModels" ? "picker" : selection.mode === "connect" ? "compact" : "drawer"}
+          icon={selection.mode === "connect" && <ProviderTile provider={selection.provider.id} />}
           title={
+            selection.mode === "connect" ? c.connectTitle(selection.provider.name) :
+            selection.mode === "addModels" ? c.addModels :
             selection.mode === "delete" ? c.confirmDelete :
             selection.mode === "rotate" ? c.rotateTitle :
             selection.mode === "copy" ? c.copyKey :
@@ -418,6 +425,24 @@ export function Resources({ kind, c, catalogRefresh }: {
           busy={busy}
           onClose={() => open(null)}
         >
+          {selection.mode === "connect" && (
+            credentials.some(credential => credential.id === selection.provider.id) ? (
+              <>
+                <p className="saved-provider-key" role="status"><Check aria-hidden="true" />{c.keySaved}</p>
+                <footer className="modal-footer">
+                  <button type="button" className="button" onClick={() => open(null)}>{c.done}</button>
+                  <button type="button" className="button primary" autoFocus onClick={() => open({ mode: "addModels", providerId: selection.provider.id })}>
+                    {c.addModels}
+                  </button>
+                </footer>
+              </>
+            ) : <ProviderKeyForm c={c} busy={busy} onSave={key => void connectProvider(selection.provider.id, key)} onCancel={() => open(null)} />
+          )}
+          {selection.mode === "addModels" && (
+            <AddModels catalog={providers} credentials={credentials} models={models} initialProviderId={selection.providerId}
+              c={c} busy={busy} onConnect={connectProvider} onAdd={batchAddModels} onCancel={() => open(null)}
+              onClearError={() => setError("")} onCustom={body => void write(() => createResource("models", body), c.saved)} />
+          )}
           {selection.mode === "copy" && (
             <>
               <strong className="mono">{selection.row.id}</strong>
@@ -435,12 +460,9 @@ export function Resources({ kind, c, catalogRefresh }: {
               row={row}
               rows={rows}
               catalog={providers}
-              configuredProviders={configuredProviders.data ?? []}
               busy={busy}
               c={c}
               cancel={() => open(null)}
-              onBatchAddModels={kind === "models" && !row ? ids => void batchAddModels(ids) : undefined}
-              onConnectProvider={kind === "models" && !row ? connectProviderInline : undefined}
               onSave={body => void write(() => saveResource(kind, row?.id, body), c.saved)}
             />
           )}
@@ -501,6 +523,11 @@ export function Resources({ kind, c, catalogRefresh }: {
               )}
 
               <div className="form-actions">
+                {kind === "providers" && (
+                  <button type="button" className="button primary" onClick={() => open({ mode: "addModels", providerId: selection.row.id })}>
+                    <Plus />{c.addModels}
+                  </button>
+                )}
                 <button type="button" className="button" onClick={() => open({ mode: "edit", row: selection.row })}>{c.edit}</button>
                 {kind === "keys" && (
                   <button type="button" className="button" onClick={() => open({ mode: "rotate", row: selection.row })}>{c.rotate}</button>
@@ -535,7 +562,7 @@ export function Resources({ kind, c, catalogRefresh }: {
           )}
 
           {error && <p role="alert" className="form-error">{error}</p>}
-        </Drawer>
+        </Dialog>
       )}
     </section>
   );

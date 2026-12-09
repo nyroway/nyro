@@ -13,7 +13,7 @@ interface ResourceView {
   details: [string, string | string[]][];
 }
 
-export function viewResource(kind: ResourceKind, row: Resource, catalog: CatalogProvider[], c: Copy): ResourceView {
+export function viewResource(kind: ResourceKind, row: Resource, catalog: CatalogProvider[], c: Copy, localModels?: Resource[]): ResourceView {
   if (kind === "models") {
     const { provider, name } = modelName(row.id);
     const custom = provider === "openlynx";
@@ -25,9 +25,11 @@ export function viewResource(kind: ResourceKind, row: Resource, catalog: Catalog
   if (kind === "providers") {
     const provider = catalog.find(p => p.id === row.id);
     const models = provider?.models ?? [];
+    const added = (localModels ?? []).map(model => modelName(model.id)).filter(model => model.provider === row.id).map(model => model.name);
     return { title: provider?.name ?? row.id, subtitle: row.id,
       columns: [c.configured, models],
-      details: [["ID", row.id], [c.upstreamKey, c.configured], [c.availableModels, models.length ? models : "—"]] };
+      details: [["ID", row.id], [c.upstreamKey, c.configured], [c.addedModels, added.length ? added : c.modelsAdded(0)],
+        [c.availableModels, models.length ? models : "—"]] };
   }
   if (kind === "mcps") {
     const endpoint = "/mcp/" + encodeURIComponent(row.id);
