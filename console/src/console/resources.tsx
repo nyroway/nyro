@@ -15,14 +15,14 @@ import { ProviderCards } from "./provider-cards";
 import { ProviderKeyForm } from "./provider-key-form";
 import { ProviderTile } from "./provider-logo";
 import { QueryError } from "./request-logs";
-import { modelName, viewResource } from "./resource-fields";
+import { modelName, providerOptions, viewResource, type ProviderOption } from "./resource-fields";
 import { ResourceForm } from "./resource-form";
 import { useToast } from "./toast-context";
 
 type Selection =
   | { mode: "create" }
   | { mode: "addModels"; providerId?: string }
-  | { mode: "connect"; provider: CatalogProvider }
+  | { mode: "connect"; provider: ProviderOption }
   | { mode: "detail" | "edit" | "delete" | "rotate"; row: Resource }
   | { mode: "copy"; row: Resource; secret: string };
 
@@ -73,22 +73,24 @@ export function Resources({ kind, c, catalogRefresh }: {
 
   const config = {
     models: { title: c.models, description: c.modelsIntro, add: c.addModels, icon: Grid2X2, headers: [c.publicName, c.source, c.upstreamEndpoint] },
-    providers: { title: c.providers, description: c.providersIntro, add: c.addModels, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
+    providers: { title: c.providers, description: c.providersIntro, add: c.addProvider, icon: Building2, headers: [c.provider, c.upstreamKey, c.availableModels] },
     mcps: { title: c.mcpServers, description: c.mcpIntro, add: c.addServer, icon: Plug, headers: [c.server, c.allowedTools, c.upstreamUrl] },
     keys: { title: c.keys, description: c.keysIntro, add: c.addKey, icon: KeyRound, headers: [c.keyId, c.keyAccess, c.clientKey] },
   }[kind];
 
   const rows = list.data ?? [];
-  const providers = catalog.data ?? [];
   const models = kind === "models" ? rows : related.data ?? [];
   const credentials = kind === "providers" ? rows : related.data ?? [];
+  const providers = modelSection ? providerOptions(catalog.data ?? [], credentials, models) : [];
   const term = search.trim().toLowerCase();
   const entries = kind === "providers" ? [] : rows
     .map(row => ({ row, view: viewResource(kind, row, providers, c) }))
     .filter(({ row, view }) => !term || [row.id, view.title, ...view.columns].flat().some(value => value.toLowerCase().includes(term)));
   const row = selection && "row" in selection ? selection.row : undefined;
-  const detail = row && viewResource(kind, row, providers, c, models);
-  const queries = modelSection ? [list, catalog, related] : [list];
+  const detail = row && viewResource(kind, row, providers, c);
+  const customProviderForm = kind === "providers" && (selection?.mode === "create" || (selection?.mode === "edit" && row?.api_base));
+  const queries = modelSection ? [list, related] : [list];
+  const ready = queries.every(query => query.data !== undefined);
   const failed = queries.find(query => query.isError);
   const origin = import.meta.env.DEV ? import.meta.env.DEV_GATEWAY_ORIGIN : window.location.origin;
 
@@ -142,6 +144,14 @@ export function Resources({ kind, c, catalogRefresh }: {
     const queryKey = ["console", "list", kind];
     await client.cancelQueries({ queryKey, exact: true });
     client.setQueryData<Resource[]>(queryKey, current => [...(current ?? []).filter(row => row.id !== added.id), added]);
+    return added;
+  }
+
+  function addProvider(body: object) {
+    return write(async () => {
+      const provider = await createResource("providers", body);
+      open({ mode: "addModels", providerId: provider.id });
+    }, c.saved, false);
   }
 
   function connectProvider(id: string, api_key: string) {
@@ -158,10 +168,6 @@ export function Resources({ kind, c, catalogRefresh }: {
   }
 
   function renderIcon(itemRow: Resource) {
-    if (kind === "models") {
-      const ns = modelName(itemRow.id).provider;
-      return <ProviderTile provider={ns} kind={ns === "openlynx" ? "custom" : "model"} />;
-    }
     if (kind === "mcps") {
       return <ProviderTile provider={`${itemRow.id} ${itemRow.url ?? ""}`} kind="mcp" />;
     }
@@ -198,11 +204,16 @@ export function Resources({ kind, c, catalogRefresh }: {
               {catalogRefresh.isPending ? c.refreshingCatalog : c.refreshCatalog}
             </button>
           )}
+          {kind === "providers" && (
+            <button type="button" className="button" disabled={!ready || busy} onClick={() => open({ mode: "addModels" })}>
+              <Grid2X2 aria-hidden="true" />{c.addModels}
+            </button>
+          )}
           <button
             type="button"
             className="button primary"
-            disabled={!list.data || (modelSection && (!catalog.data || !related.data)) || busy}
-            onClick={() => open({ mode: modelSection ? "addModels" : "create" })}
+            disabled={!ready || busy}
+            onClick={() => open({ mode: kind === "models" ? "addModels" : "create" })}
           >
             <Plus />{config.add}
           </button>
@@ -240,16 +251,15 @@ export function Resources({ kind, c, catalogRefresh }: {
       </div>
 
       {error && !selection && <p role="alert" className="form-error" style={{ marginBottom: 14 }}>{error}</p>}
+      {modelSection && catalog.isError && <QueryError error={catalog.error} retry={() => void catalog.refetch()} c={c} />}
 
       {failed?.error ? (
         <QueryError error={failed.error} retry={() => void failed.refetch()} c={c} />
-      ) : queries.some(query => query.isPending) ? (
+      ) : !ready || (kind === "providers" && !providers.length && catalog.isPending) ? (
         <p className="loading" role="status">{c.loading}</p>
       ) : kind === "providers" ? (
         <ProviderCards
-          catalog={providers}
-          credentials={rows}
-          models={models}
+          providers={providers}
           term={term}
           c={c}
           onConnect={provider => open({ mode: "connect", provider })}
@@ -262,19 +272,22 @@ export function Resources({ kind, c, catalogRefresh }: {
             const isCustom = ns === "openlynx";
             const providerInfo = providers.find(p => p.id === ns);
             const groupTitle = isCustom ? c.noModelsInGroup : (providerInfo?.name ?? ns);
-            const hasCred = credentials.some(p => p.id === ns);
+            const credential = providerInfo?.credential;
             return (
               <div key={ns} className="group-card">
                 <div className="group-head">
-                  <ProviderTile provider={ns} kind={isCustom ? "custom" : "model"} />
+                  <ProviderTile provider={ns} kind={isCustom || credential?.api_base ? "custom" : "model"} />
                   <div>
                     <h2>{groupTitle}</h2>
-                    <small>{(groupEntries.length === 1 ? c.modelCountOne : c.modelsCount).replace("{n}", String(groupEntries.length))}</small>
+                    <small>
+                      {(groupEntries.length === 1 ? c.modelCountOne : c.modelsCount).replace("{n}", String(groupEntries.length))}
+                      {credential?.api_base && groupTitle !== ns && ` · ${ns}`}
+                    </small>
                   </div>
                   <div className="group-right">
                     {!isCustom && (
-                      <span className={"chip " + (hasCred ? "ok" : "warn")}>
-                        <i />{hasCred ? c.configured : c.needsKeyBadge}
+                      <span className={"chip " + (credential ? "ok" : "warn")}>
+                        <i />{credential ? c.configured : c.needsKeyBadge}
                       </span>
                     )}
                   </div>
@@ -410,8 +423,8 @@ export function Resources({ kind, c, catalogRefresh }: {
       {selection && (
         <Dialog
           key={selection.mode}
-          layout={selection.mode === "addModels" ? "picker" : selection.mode === "connect" ? "compact" : "drawer"}
-          icon={selection.mode === "connect" && <ProviderTile provider={selection.provider.id} />}
+          layout={selection.mode === "addModels" ? "picker" : selection.mode === "connect" || customProviderForm ? "compact" : "drawer"}
+          icon={selection.mode === "connect" ? <ProviderTile provider={selection.provider.id} /> : customProviderForm && <ProviderTile kind="custom" />}
           title={
             selection.mode === "connect" ? c.connectTitle(selection.provider.name) :
             selection.mode === "addModels" ? c.addModels :
@@ -419,6 +432,7 @@ export function Resources({ kind, c, catalogRefresh }: {
             selection.mode === "rotate" ? c.rotateTitle :
             selection.mode === "copy" ? c.copyKey :
             selection.mode === "create" ? config.add :
+            customProviderForm && detail ? c.editProvider(detail.title) :
             detail?.title ?? config.title
           }
           closeLabel={c.close}
@@ -439,7 +453,7 @@ export function Resources({ kind, c, catalogRefresh }: {
             ) : <ProviderKeyForm c={c} busy={busy} onSave={key => void connectProvider(selection.provider.id, key)} onCancel={() => open(null)} />
           )}
           {selection.mode === "addModels" && (
-            <AddModels catalog={providers} credentials={credentials} models={models} initialProviderId={selection.providerId}
+            <AddModels providers={providers} models={models} initialProviderId={selection.providerId}
               c={c} busy={busy} onConnect={connectProvider} onAdd={batchAddModels} onCancel={() => open(null)}
               onClearError={() => setError("")} onCustom={body => void write(() => createResource("models", body), c.saved)} />
           )}
@@ -458,12 +472,11 @@ export function Resources({ kind, c, catalogRefresh }: {
             <ResourceForm
               kind={kind}
               row={row}
-              rows={rows}
-              catalog={providers}
+              providers={providers}
               busy={busy}
               c={c}
               cancel={() => open(null)}
-              onSave={body => void write(() => saveResource(kind, row?.id, body), c.saved)}
+              onSave={kind === "providers" && selection.mode === "create" ? addProvider : body => void write(() => saveResource(kind, row?.id, body), c.saved)}
             />
           )}
 

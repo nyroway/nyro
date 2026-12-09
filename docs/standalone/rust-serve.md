@@ -8,7 +8,13 @@ Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gatewa
 
 Open `http://127.0.0.1:19530/console/` in a local browser. The badge beside the OpenLynx logo shows the running gateway version, also available from `openlynx --version` and `GET /console/api/v1/version`. **Overview** shows the LLM base URL, model usage in the retention window and recent model requests. In **Logs**, select a request to inspect its protocol, result and reported token counts, or load older requests. An em dash means the value is unavailable.
 
-Open **Models → Providers** and choose **Connect** on a provider’s card to save its upstream API key. Choose **Done** to finish or **Add models** to select models from that provider. Configured providers appear first. **Manage** shows the models you have added, catalog suggestions, and the controls to edit or remove the credential.
+Open **Models → Providers**. Choose **Connect** on a built-in provider’s card to save its upstream API key, then **Done** or **Add models**. For your own upstream, choose **Add provider** and enter its ID, optional display name, endpoint and upstream API key. The preview under the key shows the outgoing authentication header with the credential masked. Use **Advanced options** to override it.
+
+In **Add provider** and **Add models → Custom endpoint**, the arrow beside **Full upstream endpoint** opens the protocol paths. You can choose a path first and paste your upstream address in front of it, or enter the address first. Selecting Messages for `https://llm.example.com/gateway/v1` produces `https://llm.example.com/gateway/v1/messages`. Selecting a path for a bare hostname uses HTTPS. You can also paste a complete URL and use the arrow to switch its protocol.
+
+Saving a custom provider opens **Add models** with that provider selected. Enter the upstream model IDs you want to use. They share the provider’s endpoint and key.
+
+Configured providers appear first. Choose **Manage** to see their models or update their credentials. Rotating a provider’s key once applies it to new requests for all of its models. Remove or reassign its models before deleting the provider.
 
 Choose **Add models** from either the **Models** or **Providers** tab. Under **From a provider**, select catalog models or enter an unlisted upstream model ID. You can select models from several configured providers before saving. For a **Custom endpoint**, enter the model name your clients will send, the full upstream URL and its API key.
 
@@ -16,7 +22,7 @@ Under **Keys**, choose **Copy key** on the row you want, then paste it into your
 
 To configure an MCP service, declare it in a YAML file or use the local `/console/api/v1/mcps` collection in SQLite mode. Clients connect at `/mcp/{id}` with their gateway key. **Settings** controls log retention for both workloads. Shortening the retention period removes older records and updates the totals. [MCP guide](rust-mcp.md)
 
-When editing a resource in the console, leave its credential blank to keep it for the same destination. Selecting another provider or changing a custom model’s URL origin requires its API key.
+When editing a resource in the console, leave its credential blank to keep it for the same destination. Changing a provider ID or the scheme, host or port of a custom endpoint requires entering the key for that destination.
 
 With the default passwordless console, you can also read a client key from a local terminal by ID. If you enable a console password, management requests require a session cookie.
 
@@ -87,9 +93,11 @@ Under `/console/api/v1/`, the collections are `providers`, `models`, `mcps`, and
 
 URL-encode the configured ID when addressing an item. For example, `models/openlynx%2Fmy-chat` addresses the resource created above. A SQLite resource ID can occupy up to 2048 UTF-8 bytes. The complete IDs `.` and `..` are reserved.
 
-Requests use the same provider, model and MCP fields as personal YAML. SQLite takes `api_key` literally, including a value such as `env.MY_KEY`. Reads expose `has_api_key` for upstream credentials. On PUT, omitting `api_key` keeps its current value. Use an explicit `null` to clear an optional credential, such as an MCP bearer token. Client key list, detail, create and update responses contain only `id`. Deleting the last client key returns 409.
+Requests use the same provider, model and MCP fields as personal YAML. SQLite takes `api_key` literally, including a value such as `env.MY_KEY`. Reads expose `has_api_key` for upstream credentials. On PUT, omitting `api_key` keeps its current value for the same provider ID and endpoint origin. To rotate a provider key, send its current fields with the replacement `api_key`. Use an explicit `null` to clear an optional credential, such as an MCP bearer token. Client key list, detail, create and update responses contain only `id`. Deleting the last client key returns 409.
 
-When a custom model endpoint contains a query string, management responses return the `api_base` up to the path and set `has_url_query: true`. To preserve the stored query, send that same `api_base` and flag back on PUT. To replace or remove the query, omit the flag and supply the full desired `api_base`. MCP endpoint URLs reject query strings.
+You can edit a custom provider’s display name while its models are in use. On PUT, send the provider’s current fields with the new `name`. Omitting `name` from the replacement restores the ID as the display label. Changing the provider’s `id` or deleting it while it has models attached returns 409.
+
+When a custom provider or inline model endpoint contains a query string, management responses return the `api_base` up to the path and set `has_url_query: true`. To preserve the stored query, send that same `api_base` and flag back on PUT. To replace or remove the query, omit the flag and supply the full desired `api_base`. MCP endpoint URLs reject query strings.
 
 A successful save persists the resource and activates it for new requests. In-flight requests finish with the configuration they started with. A validation error leaves both the database and the active configuration intact. For an invalid model endpoint, the error identifies the problem and omits credentials and query values.
 
@@ -195,6 +203,26 @@ curl http://127.0.0.1:19530/v1/models \
 Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. Supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages`, `/embeddings`, or `/models/<upstream-model>:generateContent`. The gateway preserves the URL prefix and query. For Gemini, put the actual upstream model in the URL and leave `alt` to the gateway. It selects the streaming method and adds `alt=sse` for stream requests. Distinct configured IDs must resolve to distinct public names.
 
 To use a built-in provider from YAML, declare its `id` and `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash` under `models`. The YAML key can reference any environment variable. [Complete YAML example](openlynx.yaml)
+
+### Share a custom provider across models
+
+```yaml
+providers:
+  - id: lab
+    name: Research Lab    # Optional display name
+    api_base: https://llm.example.com/v1/messages
+    api_key: env.LAB_API_KEY
+    auth: { type: bearer }
+models:
+  - id: lab/fast
+  - id: lab/team/pro
+```
+
+Clients request `fast` or `team/pro`. OpenLynx sends the same model name to the upstream Messages endpoint with `Authorization: Bearer <key>`. In YAML, write the full upstream URL, including the protocol path. The optional `name` supplies the console label. When omitted, the label defaults to `id`. Models always reference the provider by its ID.
+
+Public model names must be unique across providers. Choose a provider ID starting with a lowercase ASCII letter or digit, followed by lowercase ASCII letters, digits, dots, underscores or hyphens. Built-in IDs and `openlynx` are reserved. YAML treats values starting with `env.` as environment references, so use a spelling such as `env-prod` for a literal ID. Named custom providers are available in SQLite and YAML modes.
+
+Omit `auth` to use the endpoint’s default credential header. OpenAI-compatible endpoints use Bearer, Messages uses `x-api-key`, and native Gemini uses `x-goog-api-key`. For a different header, use `auth: { type: header, name: X-Lab-Key }` to send the raw key. A named Gemini provider can use `/models/{model}:generateContent` to route each configured model to its own upstream URL. A literal model in that URL pins the upstream target.
 
 ### MCP services
 

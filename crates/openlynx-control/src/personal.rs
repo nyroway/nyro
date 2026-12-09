@@ -16,7 +16,10 @@ use std::{fs, io, path::Path, time::Duration};
 pub const MAX_CATALOG_BYTES: usize = 1_048_576;
 
 const APPLICATION_ID: i64 = 0x4f4c5958; // OLYX
-const VERSION: i64 = 5;
+const VERSION: i64 = 7;
+const PROVIDERS_V5: &str =
+    "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT";
+const PROVIDERS_V6: &str = "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL, api_base TEXT, auth TEXT) STRICT";
 const SETTINGS_V3: &str = "CREATE TABLE settings (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
@@ -27,7 +30,7 @@ const SETTINGS_V4: &str = "CREATE TABLE settings (
     log_retention_days INTEGER NOT NULL DEFAULT 7 CHECK (log_retention_days BETWEEN 1 AND 4294967295)
 , console_password_hash TEXT) STRICT";
 const SCHEMA: [&str; 8] = [
-    "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL) STRICT",
+    "CREATE TABLE providers (id TEXT PRIMARY KEY, api_key TEXT NOT NULL, api_base TEXT, auth TEXT, name TEXT) STRICT",
     "CREATE TABLE models (id TEXT PRIMARY KEY, api_base TEXT, api_key TEXT) STRICT",
     "CREATE TABLE mcps (
     id TEXT PRIMARY KEY, url TEXT NOT NULL, api_key TEXT, allowed_tools TEXT NOT NULL
@@ -309,12 +312,13 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Option<i64>, Error>
         "SELECT application_id, user_version, objects, matched
          FROM pragma_application_id(), pragma_user_version(), (
             SELECT count(*) AS objects, count(*) FILTER (
-                WHERE (type = 'table' AND sql IN (?1, ?2, ?3, ?4, ?5,
-                    CASE (SELECT user_version FROM pragma_user_version())
-                        WHEN 3 THEN ?9 WHEN 4 THEN ?10 ELSE ?6 END))
+                WHERE (type = 'table' AND sql IN (
+                    CASE WHEN user_version < 6 THEN ?11 WHEN user_version = 6 THEN ?12 ELSE ?1 END,
+                    ?2, ?3, ?4, ?5,
+                    CASE user_version WHEN 3 THEN ?9 WHEN 4 THEN ?10 ELSE ?6 END))
                    OR (type = 'index' AND sql IN (?7, ?8))
             ) AS matched
-            FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'
+            FROM sqlite_schema, pragma_user_version() WHERE name NOT GLOB 'sqlite_*'
          )",
     );
     let identity: (i64, i64, i64, i64) = SCHEMA
@@ -322,6 +326,8 @@ async fn inspect_schema(db: &mut SqliteConnection) -> Result<Option<i64>, Error>
         .fold(query, |query, ddl| query.bind(*ddl))
         .bind(SETTINGS_V3)
         .bind(SETTINGS_V4)
+        .bind(PROVIDERS_V5)
+        .bind(PROVIDERS_V6)
         .fetch_one(db)
         .await
         .map_err(|_| Error::Schema)?;
@@ -407,6 +413,9 @@ async fn upgrade(tx: &mut Transaction<'_, Sqlite>, from: i64) -> Result<(), Erro
             "ALTER TABLE settings ADD COLUMN console_password_hash TEXT",
         ),
         (5, "ALTER TABLE settings ADD COLUMN provider_catalog TEXT"),
+        (6, "ALTER TABLE providers ADD COLUMN api_base TEXT"),
+        (6, "ALTER TABLE providers ADD COLUMN auth TEXT"),
+        (7, "ALTER TABLE providers ADD COLUMN name TEXT"),
         (VERSION, version_pragma.as_str()),
     ] {
         if from < version {
@@ -420,13 +429,26 @@ async fn upgrade(tx: &mut Transaction<'_, Sqlite>, from: i64) -> Result<(), Erro
 }
 
 async fn read(db: &mut SqliteConnection) -> Result<StoredConfig, Error> {
+    // Offline password maintenance validates old rows without committing an upgrade.
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *db)
+        .await
+        .map_err(|_| Error::Schema)?;
+    let provider_rows = match version {
+        ..=5 => "SELECT id, api_key, NULL AS api_base, NULL AS auth, NULL AS name FROM providers",
+        6 => "SELECT id, api_key, api_base, auth, NULL AS name FROM providers",
+        _ => "SELECT id, api_key, api_base, auth, name FROM providers",
+    };
     // octet_length reads SQLite record headers without materializing oversized text/blob cells.
     // Stop scanning once row envelopes alone exceed the budget, even if every field is empty.
     // A client key is a JSON map entry with four quotes and a colon.
     const MIN_KEY_OVERHEAD: i64 = 5;
-    let lower_bound: i64 = sqlx::query_scalar(
+    let size_query = format!(
         "SELECT coalesce(sum(bytes), 0) FROM (
-            SELECT 16 + coalesce(octet_length(id), 0) + coalesce(octet_length(api_key), 0) AS bytes FROM providers
+            SELECT 16 + coalesce(octet_length(id), 0) + coalesce(octet_length(api_key), 0) +
+                   coalesce(octet_length(api_base), 0) + coalesce(octet_length(auth), 0) +
+                   coalesce(octet_length(name), 0) AS bytes
+            FROM ({provider_rows})
             UNION ALL
             SELECT 16 + coalesce(octet_length(id), 0) + coalesce(octet_length(api_base), 0) +
                    coalesce(octet_length(api_key), 0) FROM models
@@ -437,22 +459,36 @@ async fn read(db: &mut SqliteConnection) -> Result<StoredConfig, Error> {
             SELECT ?1 + coalesce(octet_length(id), 0) + coalesce(octet_length(secret), 0) FROM keys
             LIMIT ?2
         )",
-    )
-    .bind(MIN_KEY_OVERHEAD)
-    .bind(MAX_CONFIG_BYTES as i64 / MIN_KEY_OVERHEAD + 1)
-    .fetch_one(&mut *db)
-    .await
-    .map_err(|_| Error::Schema)?;
+    );
+    let lower_bound: i64 = sqlx::query_scalar(&size_query)
+        .bind(MIN_KEY_OVERHEAD)
+        .bind(MAX_CONFIG_BYTES as i64 / MIN_KEY_OVERHEAD + 1)
+        .fetch_one(&mut *db)
+        .await
+        .map_err(|_| Error::Schema)?;
     if lower_bound > MAX_CONFIG_BYTES as i64 {
         return Err(Error::Schema);
     }
     let mut state = StoredConfig::default();
-    for (id, api_key) in sqlx::query_as("SELECT id, api_key FROM providers ORDER BY rowid")
+    let providers_query = format!("{provider_rows} ORDER BY rowid");
+    for (id, api_key, api_base, auth, name) in sqlx::query_as(&providers_query)
         .fetch_all(&mut *db)
         .await
         .map_err(|_| Error::Schema)?
     {
-        state.providers.push(Provider { id, api_key });
+        let serialized_auth: Option<String> = auth;
+        let auth = serialized_auth
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| Error::Schema)?;
+        state.providers.push(Provider {
+            id,
+            api_key,
+            api_base,
+            auth,
+            name,
+        });
     }
     for (id, api_base, api_key) in
         sqlx::query_as("SELECT id, api_base, api_key FROM models ORDER BY rowid")
@@ -500,7 +536,10 @@ async fn replace(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(), 
     tx.commit().await.map_err(|_| Error::OutcomeUnknown)
 }
 
-async fn write_rows(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(), Error> {
+async fn write_rows(tx: &mut Transaction<'_, Sqlite>, state: &StoredConfig) -> Result<(), Error> {
+    let version = inspect_schema(tx).await?.ok_or(Error::Schema)?;
+    upgrade(tx, version).await?;
+    let db = &mut **tx;
     for sql in [
         "DELETE FROM providers",
         "DELETE FROM models",
@@ -513,12 +552,23 @@ async fn write_rows(db: &mut SqliteConnection, state: &StoredConfig) -> Result<(
             .map_err(|_| Error::Storage)?;
     }
     for p in &state.providers {
-        sqlx::query("INSERT INTO providers (id, api_key) VALUES (?, ?)")
-            .bind(&p.id)
-            .bind(&p.api_key)
-            .execute(&mut *db)
-            .await
-            .map_err(|_| Error::Storage)?;
+        let auth = p
+            .auth
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|_| Error::Invalid)?;
+        sqlx::query(
+            "INSERT INTO providers (id, api_key, api_base, auth, name) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&p.id)
+        .bind(&p.api_key)
+        .bind(&p.api_base)
+        .bind(auth)
+        .bind(&p.name)
+        .execute(&mut *db)
+        .await
+        .map_err(|_| Error::Storage)?;
     }
     for m in &state.models {
         sqlx::query("INSERT INTO models (id, api_base, api_key) VALUES (?, ?, ?)")
@@ -614,8 +664,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("gateway.db");
         let mut store = Store::open(&path, || "original".into()).await.unwrap();
-        sqlx::raw_sql(&format!("DROP TABLE settings; {SETTINGS_V3}; INSERT INTO settings (id) VALUES (1); PRAGMA user_version = 3"))
-            .execute(&mut store.db).await.unwrap();
+        sqlx::raw_sql(&format!(
+            "DROP TABLE providers; {PROVIDERS_V5};
+             DROP TABLE settings; {SETTINGS_V3};
+             INSERT INTO settings (id) VALUES (1); PRAGMA user_version = 3"
+        ))
+        .execute(&mut store.db)
+        .await
+        .unwrap();
         store.close().await.unwrap();
         let before = fs::read(&path).unwrap();
         let mut store = Store::open_existing(&path).await.unwrap();

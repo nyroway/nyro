@@ -16,6 +16,8 @@ pub const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_RESOURCE_ID_BYTES: usize = 2048;
 const LOCAL_SUBJECT: &str = "local";
 const DEFAULT_UPSTREAM_KEY_ENV: &str = "OPENLYNX_API_KEY";
+const INVALID_MODEL_ENDPOINT: &str =
+    "api_base must be a complete HTTP(S) URL for a supported model endpoint";
 
 /// Validated settings for the gateway runtimes.
 pub struct Compiled {
@@ -43,7 +45,80 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct Provider {
     pub id: String,
+    /// Optional console label for a custom provider. Models bind to the provider ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub api_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_base: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<ProviderAuth>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ProviderAuth {
+    Bearer {},
+    Header { name: String },
+}
+
+impl Provider {
+    fn compile(&self) -> Result<llm::Provider> {
+        if let Some(builtin) = openlynx_provider::find(&self.id) {
+            ensure!(
+                self.name.is_none(),
+                "name can only be set on custom providers"
+            );
+            ensure!(
+                self.api_base.is_none() && self.auth.is_none(),
+                "built-in provider endpoints and authentication are fixed"
+            );
+            let auth = match builtin.auth {
+                openlynx_provider::Auth::Bearer => Some(ProviderAuth::Bearer {}),
+                openlynx_provider::Auth::Protocol => None,
+            };
+            return upstream(builtin.endpoints, &self.api_key, auth.as_ref());
+        }
+        ensure!(
+            self.id != "openlynx",
+            "openlynx is reserved for inline models"
+        );
+        ensure!(
+            (1..=MAX_RESOURCE_ID_BYTES).contains(&self.id.len())
+                && self.id.bytes().enumerate().all(|(i, b)| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || (i > 0 && b"._-".contains(&b))
+                }),
+            "custom provider ID must start with a lowercase letter or digit and contain only lowercase letters, digits, dots, underscores or hyphens (at most 2048 bytes)"
+        );
+        let url = self
+            .api_base
+            .as_deref()
+            .context("custom provider requires api_base")?;
+        upstream(&[url], &self.api_key, self.auth.as_ref())
+    }
+
+    /// A redacted edit may reuse this credential only for the same provider and upstream origin.
+    pub fn validate_retained_key(
+        &self,
+        id: &str,
+        api_base: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let origin = |url: &str| {
+            llm::EndpointPath::split_url(url)
+                .map(|(origin, _)| origin)
+                .map_err(|_| INVALID_MODEL_ENDPOINT)
+        };
+        let same_origin = match (self.api_base.as_deref(), api_base) {
+            (None, None) => true,
+            (Some(old), Some(new)) => origin(old)? == origin(new)?,
+            _ => false,
+        };
+        if self.id == id && same_origin {
+            Ok(())
+        } else {
+            Err("Enter an API key for the new provider or endpoint origin.")
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -108,7 +183,10 @@ impl Config {
             (
                 vec![Provider {
                     id: namespace.to_owned(),
+                    name: None,
                     api_key: key,
+                    api_base: None,
+                    auth: None,
                 }],
                 None,
             )
@@ -217,7 +295,7 @@ impl StoredConfig {
                 return "duplicate public model name";
             }
             if error.is::<llm::InvalidEndpoint>() {
-                return "api_base must be a complete HTTP(S) URL for a supported model endpoint";
+                return INVALID_MODEL_ENDPOINT;
             }
             if let Some(mcp::ConfigError(message)) = error.downcast_ref::<mcp::ConfigError>() {
                 return *message;
@@ -282,20 +360,13 @@ fn compile_resources(
 ) -> Result<Compiled> {
     let mut config = llm::Config::default();
     for provider in providers {
-        let definition =
-            openlynx_provider::find(&provider.id).context("unknown built-in provider")?;
         ensure!(
             !config.providers.contains_key(&provider.id),
             "duplicate provider ID"
         );
-        config.providers.insert(
-            provider.id.clone(),
-            upstream(
-                definition.endpoints,
-                &provider.api_key,
-                Some(definition.auth),
-            )?,
-        );
+        config
+            .providers
+            .insert(provider.id.clone(), provider.compile()?);
     }
     for model in models {
         let (namespace, name) = model_id(&model.id)?;
@@ -313,14 +384,17 @@ fn compile_resources(
                 .as_deref()
                 .context("custom model requires api_key")?;
             let binding = format!("model/{name}");
-            config
-                .providers
-                .insert(binding.clone(), upstream(&[url], key, None)?);
+            let provider = upstream(&[url], key, None)?;
+            ensure!(
+                !provider.endpoints[0].uses_backend_model(),
+                "custom Gemini api_base must name an upstream model"
+            );
+            config.providers.insert(binding.clone(), provider);
             binding
         } else {
             ensure!(
                 model.api_base.is_none() && model.api_key.is_none(),
-                "configure built-in provider credentials under providers"
+                "configure the provider endpoint and credentials under providers"
             );
             ensure!(
                 config.providers.contains_key(namespace),
@@ -408,11 +482,7 @@ fn required_env(name: &str, lookup: impl FnOnce(&str) -> Option<String>) -> Resu
         .with_context(|| format!("missing or empty environment variable {name}"))
 }
 
-fn upstream(
-    urls: &[&str],
-    key: &str,
-    catalog_auth: Option<openlynx_provider::Auth>,
-) -> Result<llm::Provider> {
+fn upstream(urls: &[&str], key: &str, auth: Option<&ProviderAuth>) -> Result<llm::Provider> {
     ensure!(
         !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
         "invalid upstream api_key"
@@ -420,10 +490,6 @@ fn upstream(
     let mut urls = urls.iter();
     let (origin, first) =
         llm::EndpointPath::split_url(urls.next().context("provider requires an endpoint")?)?;
-    ensure!(
-        catalog_auth.is_some() || !first.uses_backend_model(),
-        "custom Gemini api_base must name an upstream model"
-    );
     let kind = first.kind();
     let api = first.api();
     let mut endpoints = vec![first];
@@ -435,21 +501,25 @@ fn upstream(
         );
         endpoints.push(path);
     }
-    let (api_key, auth) = match catalog_auth {
-        Some(openlynx_provider::Auth::Bearer) => {
-            use openlynx_authn::outbound::{KeyAuth, Kind, Location};
-            (
-                None,
-                Some(KeyAuth {
-                    kind: Kind::KeyAuth,
-                    location: Location::Header,
-                    name: "authorization".into(),
-                    prefix: Some("Bearer".into()),
-                    secret: key.to_owned(),
-                }),
-            )
-        }
-        _ => (Some(key.to_owned()), None),
+    let (api_key, auth) = if let Some(auth) = auth {
+        use openlynx_authn::outbound::{KeyAuth, Kind, Location};
+        let (header, prefix) = match auth {
+            ProviderAuth::Bearer {} => ("authorization", Some("Bearer".into())),
+            ProviderAuth::Header { name } => (name.as_str(), None),
+        };
+        let credential = KeyAuth {
+            kind: Kind::KeyAuth,
+            location: Location::Header,
+            name: header.into(),
+            prefix,
+            secret: key.to_owned(),
+        };
+        credential
+            .validate()
+            .context("invalid provider authentication header")?;
+        (None, Some(credential))
+    } else {
+        (Some(key.to_owned()), None)
     };
     Ok(llm::Provider {
         kind,

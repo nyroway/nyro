@@ -57,6 +57,104 @@ fn minimal_custom_gateway_uses_one_target_and_a_separate_client_key() {
 }
 
 #[test]
+fn named_models_share_one_custom_upstream_and_keep_their_own_model_names() {
+    let config = load(
+        "providers:
+  - {id: local-lab, api_base: env.ENDPOINT, api_key: env.UPSTREAM}
+models: [{id: local-lab/alpha}, {id: local-lab/team/beta}]",
+    )
+    .unwrap();
+    assert_eq!(config.llm.providers.len(), 1);
+    let provider = &config.llm.providers["local-lab"];
+    assert_eq!(provider.kind, openlynx_llm::config::ProviderKind::Anthropic);
+    assert_eq!(provider.api_key.as_deref(), Some("test-upstream"));
+    assert!(provider.auth.is_none());
+    assert_eq!(
+        String::from(provider.endpoints[0].clone()),
+        "/prefix/messages?version=2"
+    );
+    for name in ["alpha", "team/beta"] {
+        let backend = &config.llm.models[name].backends[0];
+        assert_eq!(backend.provider, "local-lab");
+        assert_eq!(backend.upstream_model, name);
+    }
+}
+
+#[test]
+fn custom_provider_display_names_are_independent_of_routing_ids() {
+    let yaml = "providers:
+  - {id: east, name: 实验室网关, api_base: env.ENDPOINT, api_key: env.UPSTREAM}
+  - {id: west, name: 实验室网关, api_base: env.ENDPOINT, api_key: env.UPSTREAM}
+models: [{id: east/team/chat}, {id: west/fast}]";
+    for config in [yaml.to_owned(), yaml.replace(", name: 实验室网关", "")] {
+        let compiled = load(&config).unwrap();
+        assert_eq!(compiled.llm.providers.len(), 2);
+        for (model, provider) in [("team/chat", "east"), ("fast", "west")] {
+            let backend = &compiled.llm.models[model].backends[0];
+            assert_eq!(backend.provider, provider);
+            assert_eq!(backend.upstream_model, model);
+        }
+    }
+    let builtin = "providers: [{id: openai, name: Other, api_key: key}]\nmodels: [{id: openai/m}]";
+    assert!(
+        load(builtin)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("custom providers")
+    );
+}
+
+#[test]
+fn custom_providers_validate_ids_destinations_and_credential_overrides() {
+    let valid =
+        "providers: [{id: lab, api_base: env.ENDPOINT, api_key: key}]\nmodels: [{id: lab/m}]";
+    for id in [
+        "openlynx",
+        "openai",
+        "lab/another",
+        "Lab",
+        "..",
+        "two ids",
+        "",
+    ] {
+        assert!(
+            load(
+                &valid
+                    .replace("id: lab,", &format!("id: '{id}',"))
+                    .replace("lab/m", &format!("{id}/m"))
+            )
+            .is_err(),
+            "{id}"
+        );
+    }
+    for replacement in [
+        "api_base: https://example.test/v1",
+        "api_base: env.ENDPOINT, auth: {type: header, name: 'Bad Header'}",
+        "api_base: env.ENDPOINT, auth: {type: header}",
+        "api_base: env.ENDPOINT, auth: {type: unknown}",
+        "api_base: env.ENDPOINT, auth: {type: bearer, name: unexpected}",
+    ] {
+        assert!(
+            load(&valid.replace("api_base: env.ENDPOINT", replacement)).is_err(),
+            "{replacement}"
+        );
+    }
+    assert!(load("providers: [{id: openai, api_key: key, auth: {type: bearer}}]\nmodels: [{id: openai/m}]").is_err());
+    assert!(load(&valid.replace("id: lab/m", "id: lab/m, api_key: second")).is_err());
+    assert!(load(&valid.replace("id: lab/m", "id: lab/m, api_base: env.ENDPOINT")).is_err());
+}
+
+#[test]
+fn named_gemini_template_uses_and_validates_each_model_id() {
+    let yaml = "providers: [{id: lab, api_base: 'https://example.test/v1beta/models/{model}:generateContent', api_key: key}]
+models: [{id: lab/fast}, {id: lab/models/large}]";
+    let config = load(yaml).unwrap();
+    assert!(config.llm.providers["lab"].endpoints[0].uses_backend_model());
+    assert!(load(&yaml.replace("lab/models/large", "lab/team/large")).is_err());
+}
+
+#[test]
 fn personal_mcp_services_share_client_keys_and_keep_their_own_tools() {
     let mcps = "mcps:
   - {id: search, url: 'https://tools.example/mcp', api_key: env.UPSTREAM, allowed_tools: [find]}
@@ -153,7 +251,7 @@ fn file_errors_are_actionable_and_never_include_key_values() {
         ("models: [{id: deepseek/m}]", "undeclared provider"),
         (
             "providers: [{id: other, api_key: test-private-key}]\nmodels: [{id: other/m}]",
-            "unknown built-in provider",
+            "custom provider requires api_base",
         ),
         (
             "providers: [{id: deepseek, api_key: test-private-key}]\nmodels: [{id: deepseek/m}, {id: openlynx/m}]",
@@ -397,7 +495,10 @@ fn catalog_suggestions_fit_the_configured_provider_and_console_resource_id() {
         let mut stored = stored_gateway();
         stored.providers.push(Provider {
             id: provider.into(),
+            name: None,
             api_key: "upstream-key".into(),
+            api_base: None,
+            auth: None,
         });
         stored.models.push(Model {
             id: format!("{provider}/{model}"),
@@ -451,9 +552,12 @@ fn console_errors_explain_invalid_routes_without_echoing_keys_urls_or_model_name
     assert_console_error(&stored, "undeclared provider");
     stored.providers.push(Provider {
         id: "private-marker".into(),
+        name: None,
         api_key: "private-marker".into(),
+        api_base: None,
+        auth: None,
     });
-    assert_console_error(&stored, "unknown built-in provider");
+    assert_console_error(&stored, "custom provider requires api_base");
 }
 
 #[test]
@@ -469,7 +573,10 @@ fn stored_ids_fit_in_console_item_paths() {
     stored = stored_gateway();
     stored.providers.push(Provider {
         id: ".".into(),
+        name: None,
         api_key: "key".into(),
+        api_base: None,
+        auth: None,
     });
     assert_console_error(&stored, "2048 bytes");
     stored.providers.clear();
@@ -523,7 +630,10 @@ fn stored_routes_use_literal_values_and_share_the_local_identity() {
     let mut stored = stored_gateway();
     stored.providers.push(Provider {
         id: "deepseek".into(),
+        name: None,
         api_key: "env.PROVIDER_KEY".into(),
+        api_base: None,
+        auth: None,
     });
     stored.models.push(Model {
         id: "deepseek/team/model".into(),
@@ -574,7 +684,10 @@ fn stored_size_limit_counts_the_entire_serialized_snapshot() {
     let mut stored = stored_gateway();
     stored.providers.push(Provider {
         id: "deepseek".into(),
+        name: None,
         api_key: String::new(),
+        api_base: None,
+        auth: None,
     });
     let overhead = serde_json::to_vec(&stored).unwrap().len();
     stored.providers[0].api_key = "x".repeat(MAX_CONFIG_BYTES - overhead);

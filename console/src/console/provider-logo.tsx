@@ -6,13 +6,13 @@ const iconModules = import.meta.glob("../assets/icons/*.svg", {
   import: "default",
 }) as Record<string, () => Promise<string>>;
 
-const loaderMap: Record<string, () => Promise<string>> = {};
+const loaderMap = new Map<string, () => Promise<string>>();
 for (const [path, loader] of Object.entries(iconModules)) {
   const match = path.match(/\/([^/]+)\.svg$/);
-  if (match?.[1]) loaderMap[match[1].toLowerCase()] = loader;
+  if (match?.[1]) loaderMap.set(match[1].toLowerCase(), loader);
 }
 
-const ALIASES: Record<string, string> = {
+const ALIASES = new Map(Object.entries({
   claude: "anthropic",
   chatgpt: "openai",
   gpt: "openai",
@@ -37,7 +37,7 @@ const ALIASES: Record<string, string> = {
   modelscope: "modelscope-color",
   aihubmix: "aihubmix-color",
   longcat: "longcat-color",
-};
+}));
 
 const cache = new Map<string, string>();
 
@@ -59,9 +59,9 @@ function resolveKey(hint?: string | null): string | null {
     .split(/[^a-z0-9]+/g)
     .filter(Boolean);
   for (const token of tokens) {
-    const mapped = ALIASES[token] ?? token;
-    if (mapped in loaderMap) return mapped;
-    if (token in loaderMap) return token;
+    const mapped = ALIASES.get(token);
+    if (mapped && loaderMap.has(mapped)) return mapped;
+    if (loaderMap.has(token)) return token;
   }
   return null;
 }
@@ -82,8 +82,10 @@ export function ProviderTile({
 
   useEffect(() => {
     if (!key || cache.has(key)) return;
+    const load = loaderMap.get(key);
+    if (!load) return;
     let cancelled = false;
-    loaderMap[key]()
+    load()
       .then(raw => {
         if (cancelled) return;
         const normalized = normalizeSvg(raw, key);
