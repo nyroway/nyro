@@ -82,11 +82,14 @@ fn config(backends: &[(&Upstream, &str, bool)]) -> Value {
         .iter()
         .enumerate()
         .map(|(i, (upstream, kind, native))| {
+            let api = match *kind {
+                "openai" => "responses",
+                "anthropic" => "messages",
+                "gemini" => "generate-content",
+                other => other,
+            };
             let mut provider =
-                json!({"kind":kind,"base_url":upstream.base,"api_key":"provider-secret"});
-            if *kind == "openai" {
-                provider["api"] = json!("responses");
-            }
+                json!({"api":api,"base_url":upstream.base,"api_key":"provider-secret"});
             if *native {
                 provider["native_chat"] = json!(true);
             }
@@ -346,7 +349,7 @@ async fn native_inputs_can_fall_back_through_the_original_strict_responses_codec
     let second = spawn_upstream(200,json!({"id":"chat","object":"chat.completion","created":100,"model":"private-model","choices":[{"index":0,"message":{"role":"assistant","content":"Hello"},"finish_reason":"stop"}]}).to_string(),false).await;
     let limit = ConcurrencyLimit::new(1).unwrap();
     let mut cfg = config(&[(&first, "openai", true), (&second, "openai", true)]);
-    cfg["providers"]["p1"]["api"] = json!("chat_completions");
+    cfg["providers"]["p1"]["api"] = json!("chat-completions");
     let gateway = runtime(cfg, &limit, Options::default());
     let response = invoke(&gateway, input(false, false)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -732,7 +735,7 @@ async fn effort_only_retry_skips_gemini_and_reaches_chat_without_losing_controls
             (&other, "gemini", false),
             (&last, "openai", native),
         ]);
-        cfg["providers"]["p2"]["api"] = json!("chat_completions");
+        cfg["providers"]["p2"]["api"] = json!("chat-completions");
         cfg["models"]["public"]["quota"] = json!({"total_tokens":5,"reserve_tokens":1});
         let gateway = runtime(cfg, &limit, Options::default());
         let mut body = input(false, false);

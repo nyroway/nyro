@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := build
-.PHONY: console openlynx-console openlynx build fmt fmt-check acceptance-deps check test smoke release-check clean help
+.PHONY: console openlynx-console openlynx build fmt fmt-check acceptance-deps check test smoke release-check provider provider-sync provider-remove clean help
 
 PNPM ?= pnpm
 
@@ -58,15 +58,27 @@ endif
 
 release-check: check test build smoke
 
+provider:
+	node scripts/provider.mjs $(ID)
+
+provider-sync:
+	node scripts/provider.mjs --all
+
+provider-remove:
+	node scripts/provider.mjs --remove $(ID)
+
 clean:
 	cargo clean
 	rm -rf console/dist console/node_modules/.vite
 
 help:
-	@echo "make console       Build the console assets"
-	@echo "make openlynx      Build the debug CLI with its embedded console"
-	@echo "make build         Build the release CLI with its embedded console"
-	@echo "make check         Check formatting, console lint and all Rust targets"
-	@echo "make test          Run the Rust workspace tests"
-	@echo "make smoke         Exercise the CLI, gateway and browser console"
-	@echo "make release-check Run the same build, checks and tests as CI"
+	@echo "make console         Build the console assets"
+	@echo "make openlynx        Build the debug CLI with its embedded console"
+	@echo "make build           Build the release CLI with its embedded console"
+	@echo "make check           Check formatting, console lint and all Rust targets"
+	@echo "make test            Run the Rust workspace tests"
+	@echo "make smoke           Exercise the CLI, gateway and browser console"
+	@echo "make release-check   Run the same build, checks and tests as CI"
+	@echo "make provider        Add or refresh a built-in provider (ID=<provider>)"
+	@echo "make provider-sync   Refresh all built-in providers from models.dev"
+	@echo "make provider-remove Remove a built-in provider (ID=<provider>)"

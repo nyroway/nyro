@@ -1,15 +1,38 @@
-import { useState, type FormEvent } from "react";
-import { Plus, X } from "lucide-react";
-import type { Resource, ResourceKind } from "./api";
+import { useId, useState, type FormEvent } from "react";
+import { Eye, EyeOff, Plus, X } from "lucide-react";
+import type { ApiId, Resource, ResourceKind } from "./api";
 import type { Copy } from "./copy";
 import { EndpointField } from "./endpoint-field";
-import { authenticationHeader, detectProtocol, geminiModelPlaceholder } from "./provider-endpoints";
+import {
+  authenticationHeader,
+  detectProtocol,
+  isValidHeaderName,
+  protocolById,
+  resolveEndpointUrl,
+  splitSavedEndpoint,
+} from "./provider-endpoints";
 import { modelName, type ProviderOption } from "./resource-fields";
 
-function sameOrigin(saved: string | null | undefined, next: string) {
-  if (!saved) return false;
+function sameOrigin(saved: string | null | undefined, next: string | undefined) {
+  if (!saved || !next) return false;
   try { return new URL(saved).origin === new URL(next).origin; }
   catch { return false; }
+}
+
+function generateCustomProviderId(existing: ProviderOption[]) {
+  const used = new Set(existing.map(p => p.id));
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const bytes = new Uint8Array(4);
+    if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < 4; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+    const candidate = `openlynx-${hex}`;
+    if (!used.has(candidate)) return candidate;
+  }
+  return `openlynx-${Date.now().toString(16).slice(-8)}`;
 }
 
 export function ResourceForm({
@@ -17,22 +40,32 @@ export function ResourceForm({
   row,
   providers,
   busy,
+  error,
   c,
   onSave,
+  onNamePreview,
   cancel,
 }: {
   kind: ResourceKind;
   row?: Resource;
   providers: ProviderOption[];
   busy: boolean;
+  error?: string;
   c: Copy;
   onSave: (body: object) => void;
+  onNamePreview?: (name: string) => void;
   cancel: () => void;
 }) {
+  const initialEndpoint = row?.api_base ? splitSavedEndpoint(row.api_base) : { baseUrl: "", api: "chat-completions" as ApiId };
+  const [generatedId] = useState(() => row?.id ?? generateCustomProviderId(providers));
   const [id, setId] = useState(row?.id ?? "");
   const [name, setName] = useState(row?.name?.trim() ?? "");
-  const [base, setBase] = useState(row?.api_base ?? "");
+  const [alias, setAlias] = useState(row ? (row.alias ?? modelName(row.id).name) : "");
+  const [upstreamModel, setUpstreamModel] = useState("");
+  const [base, setBase] = useState(initialEndpoint.baseUrl);
+  const [api, setApi] = useState<ApiId>(initialEndpoint.api);
   const [secret, setSecret] = useState("");
+  const [secretVisible, setSecretVisible] = useState(false);
   const [url, setUrl] = useState(row?.url ?? "");
   const [tools, setTools] = useState(row?.allowed_tools ?? [""]);
   const [removeToken, setRemoveToken] = useState(false);
@@ -41,30 +74,63 @@ export function ResourceForm({
     ? (row.auth.name.toLowerCase() === "x-api-key" ? "api-key" : "header") : row?.auth?.type ?? "default");
   const [headerName, setHeaderName] = useState(row?.auth?.type === "header" ? row.auth.name : "");
 
-  const namespace = modelName(id.trim()).provider;
+  const keyInputId = useId();
   const createModel = kind === "models" && !row;
   const customProvider = kind === "providers" && (!row || Boolean(row.api_base));
+  const effectiveId = customProvider ? (row?.id ?? generatedId) : id;
+  const namespace = modelName(effectiveId.trim()).provider;
   const hasEndpoint = customProvider || createModel || (kind === "models" && namespace === "openlynx");
-  const unavailableId = customProvider && (id === "openlynx" || (row?.id !== id && providers.some(p => p.id === id)));
-  const savedQuery = row?.has_url_query && row.api_base === base.trim();
+  const effectiveUpstreamName = createModel
+    ? (upstreamModel.trim() || id.trim())
+    : modelName(id.trim()).name;
+  const resolvedEndpoint = hasEndpoint
+    ? resolveEndpointUrl(base, api, customProvider ? undefined : effectiveUpstreamName)
+    : undefined;
+  const savedQuery = Boolean(row?.has_url_query && resolvedEndpoint && row.api_base === resolvedEndpoint);
   const provider = !hasEndpoint && providers.find(p => p.id === namespace)?.catalog;
-  const keepCredential = row?.has_api_key && (kind === "providers" ? row.id === id && (!customProvider || sameOrigin(row.api_base, base))
-    : kind === "mcps" ? sameOrigin(row.url, url) : sameOrigin(row.api_base, base));
+  const keepCredential = row?.has_api_key && (kind === "providers"
+    ? row.id === effectiveId && (!customProvider || sameOrigin(row.api_base, resolvedEndpoint))
+    : kind === "mcps" ? sameOrigin(row.url, url) : sameOrigin(row.api_base, resolvedEndpoint));
   const clearToken = Boolean(keepCredential && removeToken);
-  const detected = hasEndpoint && (customProvider || !geminiModelPlaceholder(base.trim())) ? detectProtocol(base.trim()) : undefined;
+  const detected = resolvedEndpoint ? protocolById(api) : undefined;
   const headerPreview = customProvider && authenticationHeader(authMode, headerName, detected?.header);
+  const headerInvalid = customProvider && authMode === "header" && headerName.trim().length > 0 && !isValidHeaderName(headerName);
   const modalForm = createModel || customProvider;
+
+  function handleBaseChange(next: string) {
+    const pasted = detectProtocol(next);
+    if (pasted) setApi(pasted.id);
+    if (customProvider && row && !sameOrigin(row.api_base, resolveEndpointUrl(next, pasted?.id ?? api))) {
+      setSecret("");
+    }
+    setBase(next);
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const body: Record<string, unknown> = { id: kind === "keys" ? id : id.trim() };
-    if (hasEndpoint) {
-      if (createModel) body.id = "openlynx/" + id.trim();
-      body.api_base = base.trim();
+    const trimmedKey = secret.trim();
+    const body: Record<string, unknown> = { id: kind === "keys" ? effectiveId : effectiveId.trim() };
+    if (hasEndpoint && resolvedEndpoint) {
+      if (createModel) {
+        const clientName = id.trim();
+        const upstream = upstreamModel.trim();
+        body.id = "openlynx/" + (upstream || clientName);
+        if (upstream && upstream !== clientName) {
+          body.alias = clientName;
+        }
+      }
+      body.api_base = resolvedEndpoint;
       if (savedQuery && keepQuery) body.has_url_query = true;
     } else if (kind === "models" && row?.has_api_key) {
       // A model renamed into a provider namespace inherits its credential.
       body.api_key = null;
+    }
+    if (kind === "models" && row) {
+      const upstreamName = modelName(id.trim()).name;
+      const trimmedAlias = alias.trim();
+      if (trimmedAlias && trimmedAlias !== upstreamName) {
+        body.alias = trimmedAlias;
+      }
     }
     if (customProvider) {
       if (name.trim()) body.name = name.trim();
@@ -77,8 +143,8 @@ export function ResourceForm({
       body.url = url.trim();
       body.allowed_tools = tools;
     }
-    if (kind === "mcps" && (clearToken || (row?.has_api_key && !keepCredential && !secret))) body.api_key = null;
-    else if ((kind === "providers" || kind === "mcps" || hasEndpoint) && secret) body.api_key = secret;
+    if (kind === "mcps" && (clearToken || (row?.has_api_key && !keepCredential && !trimmedKey))) body.api_key = null;
+    else if ((kind === "providers" || kind === "mcps" || hasEndpoint) && trimmedKey) body.api_key = trimmedKey;
     onSave(body);
   }
 
@@ -86,22 +152,19 @@ export function ResourceForm({
     <form onSubmit={submit} autoComplete="off" className={customProvider ? "custom-provider-form" : createModel ? "custom-model-form" : undefined}>
       <fieldset className="resource-fields" disabled={busy}>
         {customProvider ? (
-          <div className="provider-identity">
-            <label>
-              {c.providerId}
-              <input value={id} required data-initial-focus="" spellCheck={false} autoCapitalize="none"
-                pattern={"[a-z0-9][a-z0-9._\\-]*"} maxLength={2048} placeholder="my-provider"
-                aria-describedby="provider-id-hint" aria-invalid={unavailableId || undefined}
-                onChange={e => { setId(e.target.value); if (row) setSecret(""); }} />
-            </label>
-            <label>
-              {c.displayName}
-              <input value={name} placeholder={c.optional} onChange={e => setName(e.target.value)} />
-            </label>
-            <small id="provider-id-hint" className={unavailableId ? "field-error" : undefined}>
-              {unavailableId ? c.providerIdUnavailable : c.providerIdHint}
-            </small>
-          </div>
+          <label>
+            {c.providerName}
+            <input
+              value={name}
+              required
+              data-initial-focus=""
+              placeholder="SiliconFlow"
+              onChange={e => {
+                setName(e.target.value);
+                onNamePreview?.(e.target.value);
+              }}
+            />
+          </label>
         ) : kind === "providers" ? (
           <label>
             {c.provider}
@@ -112,36 +175,82 @@ export function ResourceForm({
               {providers.filter(p => p.id === row?.id || !p.credential).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
+        ) : createModel ? (
+          <>
+            <div>
+              <label>
+                {c.clientModelName}
+                <input
+                  value={id}
+                  onChange={e => setId(e.target.value)}
+                  required
+                  spellCheck={false}
+                  aria-describedby="config-hint"
+                />
+              </label>
+              <small id="config-hint">{c.clientModelHint}</small>
+            </div>
+            <div>
+              <label>
+                {c.upstreamModel}
+                <input
+                  value={upstreamModel}
+                  onChange={e => setUpstreamModel(e.target.value)}
+                  placeholder={id.trim() || c.optional}
+                  spellCheck={false}
+                  aria-describedby="upstream-model-hint"
+                />
+              </label>
+              <small id="upstream-model-hint">{c.optionalUpstreamIdHint}</small>
+            </div>
+          </>
         ) : (
-          <div>
-            <label>
-              {createModel ? c.clientModelName : kind === "models" ? c.configId : kind === "mcps" ? c.serverId : c.keyId}
-              <input
-                value={id}
-                onChange={e => setId(e.target.value)}
-                required
-                list={kind === "models" && provider ? "model-suggestions" : undefined}
-                spellCheck={false}
-                aria-describedby={kind === "models" ? "config-hint" : undefined}
-              />
-            </label>
-            {kind === "models" && <small id="config-hint">{createModel ? c.clientModelHint : c.configHint}</small>}
-            {kind === "models" && provider && (
-              <datalist id="model-suggestions">
-                {provider.models.map(model => (
-                  <option key={model} value={provider.id + "/" + model} />
-                ))}
-              </datalist>
+          <>
+            {kind === "models" && (
+              <label>
+                {c.publicName}
+                <input
+                  value={alias}
+                  onChange={e => setAlias(e.target.value)}
+                  required
+                  spellCheck={false}
+                />
+              </label>
             )}
-          </div>
+            <div>
+              <label>
+                {kind === "models" ? c.configId : kind === "mcps" ? c.serverId : c.keyId}
+                <input
+                  value={id}
+                  onChange={e => setId(e.target.value)}
+                  required
+                  list={kind === "models" && provider ? "model-suggestions" : undefined}
+                  spellCheck={false}
+                  aria-describedby={kind === "models" ? "config-hint" : undefined}
+                />
+              </label>
+              {kind === "models" && <small id="config-hint">{c.configHint}</small>}
+              {kind === "models" && provider && (
+                <datalist id="model-suggestions">
+                  {provider.models.map(model => (
+                    <option key={model.id} value={provider.id + "/" + model.id} />
+                  ))}
+                </datalist>
+              )}
+            </div>
+          </>
         )}
 
         {hasEndpoint && (
-          <EndpointField c={c} value={base} protocol={detected?.name} singleModel={!customProvider} keptQuery={savedQuery && keepQuery}
-            onChange={value => {
-              if (customProvider && row && !sameOrigin(base, value)) setSecret("");
-              setBase(value);
-            }} />
+          <EndpointField
+            c={c}
+            value={base}
+            api={api}
+            onApiChange={setApi}
+            resolvedEndpoint={resolvedEndpoint}
+            keptQuery={savedQuery && keepQuery}
+            onChange={handleBaseChange}
+          />
         )}
 
         {hasEndpoint && savedQuery && (
@@ -162,12 +271,12 @@ export function ResourceForm({
             </label>
             <fieldset className="tool-fields">
               <legend>{c.allowedTools}</legend>
-              {tools.map((name, i) => (
+              {tools.map((toolName, i) => (
                 <div className="tool-entry" key={i}>
                   <textarea
                     required
                     rows={1}
-                    value={name}
+                    value={toolName}
                     aria-label={c.toolName.replace("{n}", String(i + 1))}
                     spellCheck={false}
                     onChange={e => setTools(tools.map((old, n) => n === i ? e.target.value : old))}
@@ -191,11 +300,12 @@ export function ResourceForm({
         )}
 
         {(kind === "providers" || kind === "mcps" || hasEndpoint) && (
-          <div>
-            <label>
-              {kind === "mcps" ? c.token : c.upstreamKey}
+          <div className="field-group">
+            <label htmlFor={keyInputId}>{kind === "mcps" ? c.token : c.upstreamKey}</label>
+            <div className="secret-control">
               <input
-                type="password"
+                id={keyInputId}
+                type={secretVisible ? "text" : "password"}
                 autoComplete="new-password"
                 required={kind !== "mcps" && !keepCredential}
                 disabled={clearToken}
@@ -203,7 +313,16 @@ export function ResourceForm({
                 value={secret}
                 onChange={e => setSecret(e.target.value)}
               />
-            </label>
+              <button
+                type="button"
+                className="secret-toggle"
+                aria-label={secretVisible ? c.hideKey : c.showKey}
+                title={secretVisible ? c.hideKey : c.showKey}
+                onClick={() => setSecretVisible(v => !v)}
+              >
+                {secretVisible ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+              </button>
+            </div>
             {keepCredential ? (
               <small id="key-hint">{c.keepKey}</small>
             ) : row?.has_api_key ? (
@@ -216,7 +335,7 @@ export function ResourceForm({
         )}
 
         {customProvider && (
-          <details className="provider-auth">
+          <details className="provider-auth" open={Boolean(row?.auth)}>
             <summary>{c.advancedOptions}</summary>
             <label>
               {c.authentication}
@@ -228,11 +347,21 @@ export function ResourceForm({
               </select>
             </label>
             {authMode === "header" && (
-              <label>
-                {c.headerName}
-                <input required spellCheck={false} autoCapitalize="none" placeholder="X-Upstream-Key"
-                  value={headerName} onChange={e => setHeaderName(e.target.value)} />
-              </label>
+              <div>
+                <label>
+                  {c.headerName}
+                  <input
+                    required
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    placeholder="X-Upstream-Key"
+                    aria-invalid={headerInvalid || undefined}
+                    value={headerName}
+                    onChange={e => setHeaderName(e.target.value)}
+                  />
+                </label>
+                {headerInvalid && <small className="field-error">{c.invalidHeaderName}</small>}
+              </div>
             )}
           </details>
         )}
@@ -244,22 +373,36 @@ export function ResourceForm({
           </label>
         )}
 
+        {!modalForm && error && <p role="alert" className="form-error">{error}</p>}
+
         {!modalForm && (
           <div className="form-actions">
-            <button className="button primary" type="submit" disabled={hasEndpoint && !detected}>{c.save}</button>
+            <button
+              className="button primary"
+              type="submit"
+              disabled={(hasEndpoint && !resolvedEndpoint) || (kind === "models" && !alias.trim())}
+            >
+              {c.save}
+            </button>
             <button className="button" type="button" onClick={cancel}>{c.cancel}</button>
           </div>
         )}
       </fieldset>
       {modalForm && (
-        <footer className="modal-footer">
-          <button type="button" className="button" disabled={busy} onClick={cancel}>{c.cancel}</button>
-          <button type="submit" className="button primary"
-            disabled={busy || unavailableId || !id.trim() || !detected
-              || (!keepCredential && !secret.trim()) || (authMode === "header" && !headerName.trim())}>
-            {customProvider ? (row ? c.save : c.addProvider) : c.addEndpoint}
-          </button>
-        </footer>
+        <>
+          {error && <p role="alert" className="form-error modal-form-error">{error}</p>}
+          <footer className="modal-footer">
+            <button type="button" className="button" disabled={busy} onClick={cancel}>{c.cancel}</button>
+            <button type="submit" className="button primary"
+              disabled={busy
+                || (customProvider ? !name.trim() : !id.trim())
+                || !resolvedEndpoint
+                || (!keepCredential && !secret.trim())
+                || (authMode === "header" && (!headerName.trim() || headerInvalid))}>
+              {customProvider ? (row ? c.save : c.addProvider) : c.addEndpoint}
+            </button>
+          </footer>
+        </>
       )}
     </form>
   );

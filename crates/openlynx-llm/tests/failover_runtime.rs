@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 #[test]
 fn failover_configuration_is_accepted() {
     let config = serde_json::from_value::<Config>(json!({
-        "providers":{"p":{"kind":"openai","base_url":"http://127.0.0.1:1/v1"}},
+        "providers":{"p":{"api":"chat-completions","base_url":"http://127.0.0.1:1/v1"}},
         "models":{"public":{"backends":[{"id":"primary","provider":"p","upstream_model":"private","priority":1}],
             "workloads":["chat"],"max_attempts":2,"health":{"failure_threshold":2,"cooldown_ms":100}}}
     }));
@@ -177,7 +177,7 @@ fn configuration(upstreams: &[&Upstream], attempts: u32, health: Option<(u32, u6
         .map(|(index, upstream)| {
             (
                 format!("p{index}"),
-                json!({"kind":"openai","base_url":upstream.base,"api_key":"provider-secret"}),
+                json!({"api":"chat-completions","base_url":upstream.base,"api_key":"provider-secret"}),
             )
         })
         .collect();
@@ -723,8 +723,8 @@ async fn retry_switches_provider_codec_and_preserves_non_openai_ingress() {
                 .await;
                 let limit = ConcurrencyLimit::new(1).unwrap();
                 let mut config = configuration(&[&first, &backup], 2, None);
-                config.providers.get_mut("p0").unwrap().kind =
-                    openlynx_llm::config::ProviderKind::Anthropic;
+                config.providers.get_mut("p0").unwrap().api =
+                    Some(openlynx_llm::config::Api::Messages);
                 let model = config.models.get_mut("public").unwrap();
                 model.backends[0].upstream_model = "private-anthropic".into();
                 model.backends[1].upstream_model = "private-openai".into();

@@ -82,8 +82,14 @@ fn config(backends: &[(&Upstream, &str, bool)]) -> Value {
         .iter()
         .enumerate()
         .map(|(i, (upstream, kind, native))| {
+            let api = match *kind {
+                "openai" => "chat-completions",
+                "anthropic" => "messages",
+                "gemini" => "generate-content",
+                other => other,
+            };
             let mut provider =
-                json!({"kind":kind,"base_url":upstream.base,"api_key":"provider-secret"});
+                json!({"api":api,"base_url":upstream.base,"api_key":"provider-secret"});
             if *native {
                 provider["native_chat"] = json!(true);
             }

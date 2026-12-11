@@ -180,7 +180,7 @@ fn usage() -> Value {
     json!({"prompt_tokens":3,"completion_tokens":2,"total_tokens":5})
 }
 fn config(upstreams: &[&Upstream], _legacy_budget: Option<u64>) -> Config {
-    let providers: serde_json::Map<_, _> = upstreams.iter().enumerate().map(|(i, upstream)| (format!("p{i}"), json!({"kind":"openai","base_url":format!("{}/v1",upstream.base),"api_key":"upstream-secret"}))).collect();
+    let providers: serde_json::Map<_, _> = upstreams.iter().enumerate().map(|(i, upstream)| (format!("p{i}"), json!({"endpoints":["/v1/chat/completions","/v1/embeddings"],"base_url":upstream.base,"api_key":"upstream-secret"}))).collect();
     let backends: Vec<_> = upstreams.iter().enumerate().map(|(i, _)| json!({"id":format!("b{i}"),"provider":format!("p{i}"),"upstream_model":"private-model","priority":i})).collect();
     let value = json!({"providers":providers,"models":{"public":{"backends":backends,"max_attempts":upstreams.len(),"workloads":["chat","embedding"],"allow_anonymous":true}}});
     serde_json::from_value(value).unwrap()
@@ -277,7 +277,7 @@ async fn json_emits_correlated_attempt_and_summary_only_after_delivery() {
     assert_eq!(summary.get("request_id"), id);
     assert_eq!(summary.get("model"), "public");
     assert_eq!(summary.get("backend"), "b0");
-    assert_eq!(summary.get("protocol"), "openai_chat");
+    assert_eq!(summary.get("protocol"), "chat-completions");
     assert_eq!(summary.get("workload"), "chat");
     assert_eq!(summary.get("streaming"), "false");
     assert_eq!(summary.get("outcome"), "complete");
@@ -297,7 +297,7 @@ async fn json_emits_correlated_attempt_and_summary_only_after_delivery() {
     assert_eq!(attempt.get("model"), "public");
     assert_eq!(attempt.get("provider"), "p0");
     assert_eq!(attempt.get("backend"), "b0");
-    assert_eq!(attempt.get("protocol"), "openai_chat");
+    assert_eq!(attempt.get("protocol"), "chat-completions");
     assert_eq!(attempt.number("attempt"), 1);
     assert_eq!(attempt.number("upstream_status"), 200);
     assert_eq!(attempt.get("outcome"), "complete");
@@ -459,7 +459,7 @@ async fn retry_summary_correlates_attempts_and_separates_observed_from_charged_t
     assert_eq!(log.model.as_deref(), Some("public"));
     assert_eq!(
         (log.protocol, log.outcome, log.status),
-        ("openai_chat", "complete", 200)
+        ("chat-completions", "complete", 200)
     );
     assert_eq!(log.usage_state, "partial");
     assert_eq!(
@@ -565,11 +565,11 @@ async fn local_rejections_have_no_attempt_and_do_not_log_untrusted_model_or_cred
 async fn request_observer_knows_client_protocol_before_path_and_credential_validation() {
     let runtime = runtime(Config::default(), Options::default());
     for (path, protocol, status) in [
-        ("/v1/models?key=secret", "openai_models", 401),
-        ("/v1/responses", "openai_responses", 405),
-        ("/v1/embeddings", "openai_embedding", 405),
-        ("/v1/messages", "anthropic", 405),
-        ("/v1beta/models/secret:unknown", "gemini", 404),
+        ("/v1/models?key=secret", "models", 401),
+        ("/v1/responses", "responses", 405),
+        ("/v1/embeddings", "embeddings", 405),
+        ("/v1/messages", "messages", 405),
+        ("/v1beta/models/secret:unknown", "generate-content", 404),
         ("/secret", "unknown", 404),
     ] {
         let mut input = Request::builder().uri(path).body(Body::empty()).unwrap();
@@ -605,7 +605,7 @@ async fn head_rejection_completes_when_the_response_is_dropped_without_polling()
     let log = only_log(logs);
     assert_eq!(
         (log.protocol, log.outcome, log.status, log.usage_state),
-        ("openai_chat", "error", 405, "not_attempted")
+        ("chat-completions", "error", 405, "not_attempted")
     );
     assert!(empty);
 }
@@ -762,7 +762,7 @@ async fn embeddings_report_input_usage_and_embedding_workload() {
     assert_eq!(response.status(), 200);
     consume(response).await;
     let summary = events.request();
-    assert_eq!(summary.get("protocol"), "openai_embedding");
+    assert_eq!(summary.get("protocol"), "embeddings");
     assert_eq!(summary.get("workload"), "embedding");
     assert_eq!(summary.get("usage_state"), "complete");
     assert_eq!(summary.number("input_tokens"), 3);
@@ -773,17 +773,17 @@ async fn embeddings_report_input_usage_and_embedding_workload() {
 
 #[tokio::test]
 async fn native_protocols_report_their_wire_api_and_usage_without_quota() {
-    for format in ["anthropic", "gemini", "openai_responses"] {
+    for format in ["messages", "generate-content", "responses"] {
         let events = Events::default();
         let _guard =
             tracing::subscriber::set_default(tracing_subscriber::registry().with(events.clone()));
         let (native, path, input) = match format {
-            "anthropic" => (
+            "messages" => (
                 json!({"id":"answer","type":"message","role":"assistant","model":"private-model","content":[{"type":"text","text":"Hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}),
                 "/v1/messages",
                 json!({"model":"public","max_tokens":16,"messages":[{"role":"user","content":"Hi"}]}),
             ),
-            "gemini" => (
+            "generate-content" => (
                 json!({"responseId":"answer","modelVersion":"private-model","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"Hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":2,"totalTokenCount":5}}),
                 "/v1beta/models/public:generateContent",
                 json!({"contents":[{"role":"user","parts":[{"text":"Hi"}]}]}),
@@ -797,11 +797,17 @@ async fn native_protocols_report_their_wire_api_and_usage_without_quota() {
         let upstream = upstream(Reply::Json(native)).await;
         let mut configuration = serde_json::to_value(config(&[&upstream], None)).unwrap();
         configuration["models"]["public"]["workloads"] = json!(["chat"]);
-        if format == "openai_responses" {
-            configuration["providers"]["p0"]["api"] = json!("responses");
-        } else {
-            configuration["providers"]["p0"]["kind"] = json!(format);
-        }
+        configuration["providers"]["p0"]["endpoints"] = json!([]);
+        configuration["providers"]["p0"]["base_url"] = json!(format!(
+            "{}/{}",
+            upstream.base,
+            if format == "generate-content" {
+                "v1beta"
+            } else {
+                "v1"
+            }
+        ));
+        configuration["providers"]["p0"]["api"] = json!(format);
         let runtime = runtime(
             serde_json::from_value(configuration).unwrap(),
             Options::default(),

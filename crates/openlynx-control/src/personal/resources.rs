@@ -98,13 +98,34 @@ pub fn edit(
                 "Expected a provider with id and api_key. Custom providers require api_base and accept optional name and auth.",
             )
         }
-        Kind::Models => edit_rows(
-            &mut state.models,
-            previous_id,
-            value,
-            |r| &r.id,
-            "Expected a model with a string id and optional string fields api_base and api_key.",
-        ),
+        Kind::Models => {
+            if let Some(fields) = value.as_ref().and_then(Value::as_object)
+                && fields.get("alias").is_some_and(Value::is_null)
+            {
+                // Allow explicit null to clear alias, handled by Option<String> deserialization.
+            }
+            let result = edit_rows(
+                &mut state.models,
+                previous_id,
+                value,
+                |r| &r.id,
+                "Expected a model with a string id and optional string fields alias, api_base and api_key.",
+            )?;
+            if let Some(ref view) = result
+                && let Some(id) = view["id"].as_str()
+                && let Some(model) = state.models.iter_mut().find(|m| m.id == id)
+            {
+                let upstream_name = model
+                    .id
+                    .split_once('/')
+                    .map_or(model.id.as_str(), |(_, n)| n);
+                if model.alias.as_deref() == Some(upstream_name) {
+                    model.alias = None;
+                    return Ok(Some(public_row(model)));
+                }
+            }
+            Ok(result)
+        }
         Kind::Mcps => edit_rows(
             &mut state.mcps,
             previous_id,

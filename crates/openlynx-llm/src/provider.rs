@@ -1,8 +1,8 @@
 //! Provider-owned URLs and credentials; caller headers never cross this boundary.
 use crate::{
-    Request, Workload,
-    codec::{ChatFormat, CodecError, anthropic, gemini, openai},
-    config::{EndpointPath, Provider, ProviderKind},
+    Request,
+    codec::{CodecError, anthropic, gemini, openai},
+    config::{Api, EndpointPath, Provider},
     runtime::BuildError,
 };
 use reqwest::{
@@ -15,8 +15,7 @@ pub(crate) struct Driver {
     client: Client,
     base: Url,
     endpoint: Option<EndpointPath>,
-    kind: ProviderKind,
-    pub(crate) format: ChatFormat,
+    pub(crate) api: Api,
     pub(crate) native_chat: bool,
     credential: Option<(HeaderName, HeaderValue)>,
     auth: Option<openlynx_authn::outbound::KeyAuth>,
@@ -53,19 +52,16 @@ impl Drivers {
         })
     }
 
-    pub(crate) fn select(&self, workload: Workload, format: ChatFormat) -> Option<&Driver> {
+    pub(crate) fn select(&self, target: Api) -> Option<&Driver> {
+        let workload = target.workload();
         let mut matching = std::iter::once(&self.primary)
             .chain(&self.alternatives)
-            .filter(|d| {
-                d.endpoint
-                    .as_ref()
-                    .is_none_or(|path| path.workload() == workload)
-            });
+            .filter(|d| d.api.workload() == workload);
         let first = matching.next()?;
-        if first.format == format {
+        if first.api == target {
             Some(first)
         } else {
-            Some(matching.find(|d| d.format == format).unwrap_or(first))
+            Some(matching.find(|d| d.api == target).unwrap_or(first))
         }
     }
 }
@@ -77,15 +73,17 @@ impl Driver {
         base: Url,
         endpoint: Option<&EndpointPath>,
     ) -> Result<Self, BuildError> {
-        let kind = endpoint.map_or(config.kind, EndpointPath::kind);
+        let api = endpoint.map_or_else(|| config.api.ok_or(BuildError), |path| Ok(path.api()))?;
         let credential = config
             .api_key
             .as_ref()
             .map(|secret| {
-                let (name, value) = match kind {
-                    ProviderKind::Openai => ("authorization", format!("Bearer {secret}")),
-                    ProviderKind::Anthropic => ("x-api-key", secret.clone()),
-                    ProviderKind::Gemini => ("x-goog-api-key", secret.clone()),
+                let (name, value) = match api {
+                    Api::ChatCompletions | Api::Responses | Api::Embeddings => {
+                        ("authorization", format!("Bearer {secret}"))
+                    }
+                    Api::Messages => ("x-api-key", secret.clone()),
+                    Api::GenerateContent => ("x-goog-api-key", secret.clone()),
                 };
                 let mut value = HeaderValue::from_str(&value).map_err(|_| BuildError)?;
                 value.set_sensitive(true);
@@ -96,40 +94,31 @@ impl Driver {
             client,
             base,
             endpoint: endpoint.cloned(),
-            kind,
+            api,
             native_chat: config.native_chat,
-            format: endpoint.map_or_else(
-                || ChatFormat::for_provider(kind, config.api),
-                EndpointPath::format,
-            ),
             credential,
             auth: config.auth.clone(),
         })
     }
 
     pub(crate) fn encode(&self, request: &Request) -> Result<Value, CodecError> {
-        match (self.format, request) {
-            (ChatFormat::OpenAiChat, Request::Chat(request)) => openai::encode_chat(request),
-            (ChatFormat::OpenAiResponses, Request::Chat(request)) => {
-                openai::responses::encode_chat(request)
-            }
-            (ChatFormat::OpenAiChat, Request::Embedding(request)) => {
-                openai::encode_embedding(request)
-            }
-            (ChatFormat::Anthropic, Request::Chat(request)) => anthropic::encode_chat(request),
-            (ChatFormat::Gemini, Request::Chat(request)) => gemini::encode_chat(request),
+        match (self.api, request) {
+            (Api::ChatCompletions, Request::Chat(request)) => openai::encode_chat(request),
+            (Api::Responses, Request::Chat(request)) => openai::responses::encode_chat(request),
+            (Api::Embeddings, Request::Embedding(request)) => openai::encode_embedding(request),
+            (Api::Messages, Request::Chat(request)) => anthropic::encode_chat(request),
+            (Api::GenerateContent, Request::Chat(request)) => gemini::encode_chat(request),
             _ => Err(CodecError("provider does not support this workload".into())),
         }
     }
 
     pub(crate) async fn send(
         &self,
-        workload: Workload,
         model: &str,
         streaming: bool,
         body: &Value,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        let mut url = self.request_url(workload, model, streaming);
+        let mut url = self.request_url(model, streaming);
         let mut headers = reqwest::header::HeaderMap::new();
         if let Some(auth) = &self.auth {
             auth.apply(&mut url, &mut headers)
@@ -139,24 +128,24 @@ impl Driver {
         if let Some((name, value)) = &self.credential {
             builder = builder.header(name, value);
         }
-        if self.kind == ProviderKind::Anthropic {
+        if self.api == Api::Messages {
             builder = builder.header("anthropic-version", "2023-06-01");
         }
         builder.send().await
     }
 
-    fn request_url(&self, workload: Workload, model: &str, streaming: bool) -> Url {
+    fn request_url(&self, model: &str, streaming: bool) -> Url {
         let mut url = self.base.clone();
         if let Some(endpoint) = &self.endpoint {
             return endpoint.resolve(url, model, streaming);
         }
         // Model names are validated as a single safe segment during candidate construction.
-        let endpoint = match (self.format, workload) {
-            (ChatFormat::OpenAiChat, Workload::Embedding) => "embeddings".to_owned(),
-            (ChatFormat::OpenAiChat, _) => "chat/completions".to_owned(),
-            (ChatFormat::OpenAiResponses, _) => "responses".to_owned(),
-            (ChatFormat::Anthropic, _) => "messages".to_owned(),
-            (ChatFormat::Gemini, _) => format!(
+        let endpoint = match self.api {
+            Api::Embeddings => "embeddings".to_owned(),
+            Api::ChatCompletions => "chat/completions".to_owned(),
+            Api::Responses => "responses".to_owned(),
+            Api::Messages => "messages".to_owned(),
+            Api::GenerateContent => format!(
                 "models/{}:{}",
                 model.strip_prefix("models/").unwrap_or(model),
                 if streaming {
@@ -167,7 +156,7 @@ impl Driver {
             ),
         };
         url.set_path(&format!("{}{endpoint}", self.base.path()));
-        if self.kind == ProviderKind::Gemini && streaming {
+        if self.api == Api::GenerateContent && streaming {
             url.query_pairs_mut().append_pair("alt", "sse");
         }
         url

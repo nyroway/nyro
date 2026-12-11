@@ -80,7 +80,9 @@ async fn yaml_models_select_the_native_wire_api_and_keep_credentials_separate() 
   - {{id: openai, api_key: openai-key}}
   - {{id: anthropic, api_key: anthropic-key}}
   - {{id: google, api_key: google-key}}
-  - {{id: openrouter, api_key: router-key}}
+  - {{id: router-msg, name: Router Messages, api_base: {origin}/api/v1/messages, auth: {{type: bearer}}, api_key: router-key}}
+  - {{id: router-chat, api_base: {origin}/api/v1/chat/completions, api_key: router-key}}
+  - {{id: router-emb, api_base: {origin}/api/v1/embeddings, api_key: router-key}}
 models:
   - id: deepseek/arbitrary-future-name
   - id: openai/gpt-4.1-mini
@@ -88,9 +90,10 @@ models:
   - id: anthropic/claude-sonnet-4-6
   - id: google/gemini-2.5-flash
   - id: google/gemini-embedding-001
-  - id: openrouter/acme/new-name
-  - id: openrouter/openrouter/free
-  - id: openrouter/@preset/support-replies
+  - id: router-msg/openrouter/free
+  - id: router-chat/acme/new-name
+  - id: router-emb/acme/embed
+  - id: router-chat/@preset/support-replies
   - id: gemini-alias
     api_base: {origin}/prefix/v1beta/models/pinned-model:generateContent?version=2
     api_key: fixed-key
@@ -116,7 +119,6 @@ keys:
         ("openai", "https://api.openai.com"),
         ("anthropic", "https://api.anthropic.com"),
         ("google", "https://generativelanguage.googleapis.com"),
-        ("openrouter", "https://openrouter.ai"),
     ] {
         let provider = compiled.llm.providers.get_mut(id).unwrap();
         assert_eq!(provider.base_url, expected);
@@ -207,7 +209,7 @@ keys:
         (
             "acme/new-name",
             "/v1/responses",
-            "/api/v1/responses",
+            "/api/v1/chat/completions",
             "router-key",
         ),
         (
@@ -217,7 +219,7 @@ keys:
             "router-key",
         ),
         (
-            "acme/new-name",
+            "acme/embed",
             "/v1/embeddings",
             "/api/v1/embeddings",
             "router-key",

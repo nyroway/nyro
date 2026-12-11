@@ -8,11 +8,11 @@ Run `openlynx` or `openlynx serve` to open `~/.openlynx/openlynx.db`. The gatewa
 
 Open `http://127.0.0.1:19530/console/` in a local browser. The badge beside the OpenLynx logo shows the running gateway version, also available from `openlynx --version` and `GET /console/api/v1/version`. **Overview** shows the LLM base URL, model usage in the retention window and recent model requests. In **Logs**, select a request to inspect its protocol, result and reported token counts, or load older requests. An em dash means the value is unavailable.
 
-Open **Models → Providers**. Choose **Connect** on a built-in provider’s card to save its upstream API key, then **Done** or **Add models**. For your own upstream, choose **Add provider** and enter its ID, optional display name, endpoint and upstream API key. The preview under the key shows the outgoing authentication header with the credential masked. Use **Advanced options** to override it.
+Open **Models → Providers**. Choose **Connect** on a built-in provider’s card to save its upstream API key, then **Done** or **Add models**. For your own upstream, choose **Add provider** and enter its **Name**, **Base URL**, **API** protocol (`chat-completions`, `responses`, `messages`, `generate-content`, or `embeddings`), and **API Key**; the console generates an internal provider ID (`openlynx-…`) automatically. The preview under the key shows the outgoing authentication header with the credential masked. Use **Advanced options** to override it.
 
-In **Add provider** and **Add models → Custom endpoint**, the arrow beside **Full upstream endpoint** opens the protocol paths. You can choose a path first and paste your upstream address in front of it, or enter the address first. Selecting Messages for `https://llm.example.com/gateway/v1` produces `https://llm.example.com/gateway/v1/messages`. Selecting a path for a bare hostname uses HTTPS. You can also paste a complete URL and use the arrow to switch its protocol.
+In **Add provider** and **Add models → Custom endpoint**, enter a base URL such as `https://llm.example.com/gateway/v1` and select the **API** protocol (or paste a full endpoint URL directly to detect the protocol automatically). Selecting `messages` for `https://llm.example.com/gateway/v1` produces `https://llm.example.com/gateway/v1/messages`. Selecting an API for a bare hostname uses HTTPS.
 
-Saving a custom provider opens **Add models** with that provider selected. Enter the upstream model IDs you want to use. They share the provider’s endpoint and key.
+Saving a custom provider opens **Add models** with that provider selected. Enter the upstream model IDs you want to use (press Enter to stage each ID) and optionally customize a client **Alias**. They share the provider’s endpoint and key.
 
 Configured providers appear first. Choose **Manage** to see their models or update their credentials. Rotating a provider’s key once applies it to new requests for all of its models. Remove or reassign its models before deleting the provider.
 
@@ -103,9 +103,9 @@ A successful save persists the resource and activates it for new requests. In-fl
 
 ### Model suggestions
 
-Open **Models → Providers → Refresh catalog** to fetch current model IDs for Anthropic, DeepSeek, Google, OpenAI and OpenRouter. Only this action contacts models.dev. After validation, the gateway saves the suggestions in its personal SQLite database. The model form also accepts a model name you enter yourself. Configured models, credentials and upstream routing are managed separately. [models.dev catalog API](https://models.dev/api.json)
+Open **Models → Providers → Refresh catalog** to fetch current model IDs and capabilities for Anthropic, DeepSeek, Google and OpenAI. Only this action contacts models.dev. After validation, the gateway saves the suggestions in its personal SQLite database. The model form also accepts a model name you enter yourself. Configured models, credentials and upstream routing are managed separately. [models.dev catalog API](https://models.dev/experimental/v2.0/api.json)
 
-`GET /console/api/v1/provider-catalog` reads the local suggestions. Startup and browsing work offline using the last valid cache, or the bundled list if the cache is missing or invalid. Send a bodyless `POST /console/api/v1/provider-catalog/refresh` to refresh. Both endpoints return an array of `{id, name, models}` on success and require a session when a console password is set. An unavailable or incomplete feed returns 502 and preserves the last valid catalog. A concurrent refresh returns 409.
+`GET /console/api/v1/provider-catalog` reads the local suggestions. Startup and browsing work offline using the last valid cache, or the bundled list if the cache is missing or invalid. Send a bodyless `POST /console/api/v1/provider-catalog/refresh` to refresh. Both endpoints return an array of `{id, name, doc, key_env, models}` on success and require a session when a console password is set. An unavailable or incomplete feed returns 502 and preserves the last valid catalog. A concurrent refresh returns 409.
 
 ### Request history and settings
 
@@ -162,7 +162,7 @@ Interactive startup prints complete local endpoint URLs once, including the actu
 
 ## Built-in providers
 
-YAML and `--model` use the same offline catalog. The provider ID comes before the first slash. For example, `openlynx --model openrouter/openai/gpt-4.1-mini` exposes `openai/gpt-4.1-mini` to clients and sends that same ID to OpenRouter.
+YAML and `--model` use the same offline catalog. The provider ID comes before the first slash. For example, `openlynx --model openai/gpt-5.4-mini` exposes `gpt-5.4-mini` to clients and sends that same ID to OpenAI.
 
 | Provider ID | Upstream key for `--model` | Chat APIs (first is the conversion default) | OpenAI-compatible embeddings |
 |---|---|---|---|
@@ -170,11 +170,10 @@ YAML and `--model` use the same offline catalog. The provider ID comes before th
 | `openai` | `OPENAI_API_KEY` | Responses, Chat Completions | Yes |
 | `anthropic` | `ANTHROPIC_API_KEY` | Messages, Chat Completions | — |
 | `google` | `GOOGLE_API_KEY` | Gemini generateContent, Chat Completions | Yes |
-| `openrouter` | `OPENROUTER_API_KEY` | Chat Completions, Responses, Messages | Yes |
 
 The gateway selects the matching chat API when available. Otherwise it converts the request to the first listed chat API when the request can be represented. Embedding requests go directly to the embeddings endpoint. The provider determines which operations a particular model accepts, so you can configure model names released after the bundled catalog snapshot. [Catalog snapshot](https://github.com/anomalyco/models.dev/tree/7ed01e363f9967f62bf288524d3dafd51eb599cb/providers) · [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Anthropic's OpenAI compatibility guide](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)
 
-For `google`, native Gemini requests use the model-qualified generateContent or streamGenerateContent endpoint. OpenAI-compatible chat and embedding requests use Google's `/v1beta/openai/` endpoints. OpenRouter uses Bearer authentication across its supported APIs, including Messages. [Gemini API](https://ai.google.dev/api/generate-content) · [Google's OpenAI compatibility guide](https://ai.google.dev/gemini-api/docs/openai) · [OpenRouter Messages](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages)
+For `google`, native Gemini requests use the model-qualified generateContent or streamGenerateContent endpoint. OpenAI-compatible chat and embedding requests use Google's `/v1beta/openai/` endpoints. [Gemini API](https://ai.google.dev/api/generate-content) · [Google's OpenAI compatibility guide](https://ai.google.dev/gemini-api/docs/openai)
 
 ## Personal YAML gateway
 
@@ -202,7 +201,7 @@ curl http://127.0.0.1:19530/v1/models \
 
 Clients send `my-chat` as the model name. A bare ID such as `my-chat` also declares a custom model. Supply the complete `api_base` ending in `/chat/completions`, `/responses`, `/messages`, `/embeddings`, or `/models/<upstream-model>:generateContent`. The gateway preserves the URL prefix and query. For Gemini, put the actual upstream model in the URL and leave `alt` to the gateway. It selects the streaming method and adds `alt=sse` for stream requests. Distinct configured IDs must resolve to distinct public names.
 
-To use a built-in provider from YAML, declare its `id` and `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash` under `models`. The YAML key can reference any environment variable. [Complete YAML example](openlynx.yaml)
+To use a built-in provider from YAML, declare its `id` and `api_key` under `providers`, then add a model such as `deepseek/deepseek-flash` under `models` (with an optional `alias` to expose a different public client model name). The YAML key can reference any environment variable. [Complete YAML example](openlynx.yaml)
 
 ### Share a custom provider across models
 

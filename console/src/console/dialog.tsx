@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
+export type DialogLayout = "compact" | "default" | "picker";
+
 export function Dialog({
   title,
   closeLabel,
   onClose,
   busy = false,
-  layout = "drawer",
+  layout = "default",
   icon,
   children,
 }: {
@@ -14,7 +16,7 @@ export function Dialog({
   closeLabel: string;
   onClose: () => void;
   busy?: boolean;
-  layout?: "drawer" | "picker" | "compact";
+  layout?: DialogLayout;
   icon?: ReactNode;
   children: ReactNode;
 }) {
@@ -29,7 +31,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
-      className={layout === "drawer" ? "drawer" : `console-modal ${layout}-modal`}
+      className={`console-modal ${layout}-modal`}
       aria-labelledby={heading}
       onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}
       onClick={event => {
@@ -43,7 +45,7 @@ export function Dialog({
         <h2 id={heading}>{title}</h2>
         <button className="icon-button" disabled={busy} aria-label={closeLabel} onClick={onClose}><X /></button>
       </header>
-      <div className={layout === "drawer" ? "drawer-body" : "modal-body"}>{children}</div>
+      <div className="modal-body">{children}</div>
     </dialog>
   );
 }

@@ -20,31 +20,55 @@ pub struct Config {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderKind {
-    Openai,
-    Anthropic,
-    Gemini,
-}
-
-/// Selects an API within the OpenAI protocol family.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpenAiApi {
-    #[default]
+#[serde(rename_all = "kebab-case")]
+pub enum Api {
     ChatCompletions,
     Responses,
+    Messages,
+    GenerateContent,
+    Embeddings,
+}
+
+impl Api {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ChatCompletions => "chat-completions",
+            Self::Responses => "responses",
+            Self::Messages => "messages",
+            Self::GenerateContent => "generate-content",
+            Self::Embeddings => "embeddings",
+        }
+    }
+
+    pub const fn workload(self) -> Workload {
+        match self {
+            Self::Embeddings => Workload::Embedding,
+            Self::ChatCompletions | Self::Responses | Self::Messages | Self::GenerateContent => {
+                Workload::Chat
+            }
+        }
+    }
+
+    pub(crate) const fn chat_format(self) -> Option<crate::codec::ChatFormat> {
+        use crate::codec::ChatFormat;
+        match self {
+            Self::ChatCompletions => Some(ChatFormat::ChatCompletions),
+            Self::Responses => Some(ChatFormat::Responses),
+            Self::Messages => Some(ChatFormat::Messages),
+            Self::GenerateContent => Some(ChatFormat::GenerateContent),
+            Self::Embeddings => None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
-    pub kind: ProviderKind,
     /// Preserve native JSON for matching OpenAI Chat/Responses, Anthropic Messages or Gemini endpoints.
     #[serde(default)]
     pub native_chat: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api: Option<OpenAiApi>,
+    pub api: Option<Api>,
     pub base_url: String,
     /// Explicit protocol paths on this origin. The first for each workload is its conversion fallback.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -61,7 +85,6 @@ impl std::fmt::Debug for Provider {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Provider")
-            .field("kind", &self.kind)
             .field("native_chat", &self.native_chat)
             .field("api", &self.api)
             .field("transport", &self.transport)
@@ -293,18 +316,17 @@ impl Config {
                 .map_err(|_| ConfigError::InvalidProviderTransport {
                     provider: id.clone(),
                 })?;
-            if provider.kind != ProviderKind::Openai && provider.api.is_some() {
+            if provider.endpoints.is_empty() && provider.api.is_none() {
                 return Err(ConfigError::InvalidProviderApi {
                     provider: id.clone(),
                 });
             }
             if let Some(first) = provider.endpoints.first()
-                && (first.kind() != provider.kind
-                    || first.api().unwrap_or_default() != provider.api.unwrap_or_default()
+                && (provider.api.is_some_and(|api| api != first.api())
                     || provider.endpoints.iter().enumerate().any(|(i, path)| {
-                        provider.endpoints[..i].iter().any(|other| {
-                            other.workload() == path.workload() && other.format() == path.format()
-                        })
+                        provider.endpoints[..i]
+                            .iter()
+                            .any(|other| other.api() == path.api())
                     }))
             {
                 return Err(ConfigError::InvalidProviderApi {
@@ -393,12 +415,9 @@ impl Config {
                 if backend.upstream_model.trim().is_empty() {
                     return Err(ConfigError::EmptyUpstreamModel { model: id.clone() });
                 }
-                let kind = provider.kind;
                 let supports = |workload| {
-                    if provider.endpoints.is_empty() {
-                        workload == Workload::Chat
-                            || (kind == ProviderKind::Openai
-                                && provider.api != Some(OpenAiApi::Responses))
+                    if let Some(api) = provider.api.filter(|_| provider.endpoints.is_empty()) {
+                        api.workload() == workload
                     } else {
                         provider
                             .endpoints
@@ -410,7 +429,7 @@ impl Config {
                     return Err(ConfigError::UnsupportedWorkload { model: id.clone() });
                 }
                 let needs_gemini_name = (provider.endpoints.is_empty()
-                    && kind == ProviderKind::Gemini)
+                    && provider.api == Some(Api::GenerateContent))
                     || provider
                         .endpoints
                         .iter()

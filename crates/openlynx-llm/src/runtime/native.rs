@@ -64,16 +64,16 @@ impl Input {
         match self {
             Self::Typed(request) => Some(request.clone()),
             Self::Native(request) => match request.format {
-                ChatFormat::Anthropic => anthropic_codec::decode_chat(request.value.clone()),
-                ChatFormat::Gemini => gemini_codec::decode_chat(
+                ChatFormat::Messages => anthropic_codec::decode_chat(request.value.clone()),
+                ChatFormat::GenerateContent => gemini_codec::decode_chat(
                     request.value.clone(),
                     &request.model,
                     request.streaming,
                 ),
-                ChatFormat::OpenAiResponses => {
+                ChatFormat::Responses => {
                     openai_codec::responses::decode_chat(request.value.clone())
                 }
-                ChatFormat::OpenAiChat => openai_codec::decode_chat(request.value.clone()),
+                ChatFormat::ChatCompletions => openai_codec::decode_chat(request.value.clone()),
             }
             .ok()
             .map(Request::Chat),
@@ -93,8 +93,8 @@ impl NativeRequest {
         value: Value,
         endpoint: &super::endpoint::Endpoint,
     ) -> Result<Self, Failure> {
-        let format = endpoint.format;
-        if format == ChatFormat::Gemini {
+        let format = endpoint.api.chat_format().expect("chat endpoint");
+        if format == ChatFormat::GenerateContent {
             gemini::validate_request(&value)?;
             return Ok(Self {
                 format,
@@ -112,7 +112,7 @@ impl NativeRequest {
             .ok_or_else(invalid)?
             .to_owned();
         let streaming = optional_bool(&value["stream"]).ok_or_else(invalid)?;
-        if format == ChatFormat::OpenAiResponses {
+        if format == ChatFormat::Responses {
             responses::validate_request(&value, streaming)?;
             return Ok(Self {
                 format,
@@ -137,7 +137,7 @@ impl NativeRequest {
         }
         let streaming = optional_bool(&value["stream"]).ok_or_else(invalid)?;
         let include_usage = match format {
-            ChatFormat::OpenAiChat => {
+            ChatFormat::ChatCompletions => {
                 let options = &value["stream_options"];
                 if !options.is_null() && !options.is_object() {
                     return Err(invalid());
@@ -145,7 +145,7 @@ impl NativeRequest {
                 optional_bool(&options["include_obfuscation"]).ok_or_else(invalid)?;
                 optional_bool(&options["include_usage"]).ok_or_else(invalid)?
             }
-            ChatFormat::Anthropic => {
+            ChatFormat::Messages => {
                 anthropic::validate_request(&value)?;
                 false
             }
@@ -161,13 +161,13 @@ impl NativeRequest {
     }
     pub(super) fn encode(&self, model: &str) -> Value {
         let mut value = self.value.clone();
-        if self.format != ChatFormat::Gemini {
+        if self.format != ChatFormat::GenerateContent {
             value["model"] = json!(model);
         }
-        if self.format == ChatFormat::OpenAiResponses {
+        if self.format == ChatFormat::Responses {
             value["store"] = json!(false);
         }
-        if self.streaming && self.format == ChatFormat::OpenAiChat {
+        if self.streaming && self.format == ChatFormat::ChatCompletions {
             if value["stream_options"].is_null() {
                 value["stream_options"] = json!({});
             }
@@ -196,12 +196,12 @@ pub(super) fn response(
     format: ChatFormat,
 ) -> Result<(Value, Option<Usage>), Failure> {
     match format {
-        ChatFormat::OpenAiChat => openai::response(value, model, false),
-        ChatFormat::Anthropic => {
+        ChatFormat::ChatCompletions => openai::response(value, model, false),
+        ChatFormat::Messages => {
             anthropic::response(value, model).map(|(value, usage)| (value, Some(usage)))
         }
-        ChatFormat::Gemini => gemini::response(value),
-        ChatFormat::OpenAiResponses => responses::response(value, model),
+        ChatFormat::GenerateContent => gemini::response(value),
+        ChatFormat::Responses => responses::response(value, model),
     }
 }
 
@@ -227,16 +227,16 @@ impl Stream {
         include_usage: bool,
     ) -> Result<Self, Failure> {
         match format {
-            ChatFormat::Gemini => Ok(Self::Gemini(gemini::StreamDecoder::default())),
-            ChatFormat::OpenAiChat => Ok(Self::Openai {
+            ChatFormat::GenerateContent => Ok(Self::Gemini(gemini::StreamDecoder::default())),
+            ChatFormat::ChatCompletions => Ok(Self::Openai {
                 model,
                 include_usage,
             }),
-            ChatFormat::Anthropic => Ok(Self::Anthropic {
+            ChatFormat::Messages => Ok(Self::Anthropic {
                 model,
                 decoder: anthropic::StreamDecoder::default(),
             }),
-            ChatFormat::OpenAiResponses => Ok(Self::Responses {
+            ChatFormat::Responses => Ok(Self::Responses {
                 model,
                 decoder: responses::StreamDecoder::default(),
             }),

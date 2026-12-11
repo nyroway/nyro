@@ -43,36 +43,37 @@ async fn refresh_persists_suggestions_without_changing_the_active_gateway() {
     let path = dir.path().join("personal.db");
     let console = open(&path).await;
     let bundled = catalog(&console).await;
+    let sample = openlynx_provider::PROVIDERS[0];
+    let independent_model = format!("{}/independent-model", sample.id);
     console
         .clone()
         .mutate(
             Kind::Providers,
             None,
-            Some(json!({"id":"openai","api_key":"fixture-key"})),
+            Some(json!({"id": sample.id, "api_key": "fixture-key"})),
         )
         .await
         .unwrap();
     console
         .clone()
-        .mutate(
-            Kind::Models,
-            None,
-            Some(json!({"id":"openai/independent-model"})),
-        )
+        .mutate(Kind::Models, None, Some(json!({"id": independent_model})))
         .await
         .unwrap();
     let generation = console.host.acquire().unwrap().generation().id;
 
-    let entries = ["anthropic", "deepseek", "google", "openai", "openrouter"].map(|id| {
+    let entries = openlynx_provider::PROVIDERS.iter().map(|provider| {
         (
-            id.into(),
-            json!({"id":id, "name":id, "models":{"team/new":{"id":"team/new"}}}),
+            provider.id.to_owned(),
+            json!({"id": provider.id, "name": provider.id, "models": {"team/new": {"id": "team/new"}}}),
         )
     });
-    let mut payload = Value::Object(entries.into_iter().collect());
-    payload["google"]["models"]["gemini-test"] = json!({"id":"gemini-test"});
+    let mut payload = Value::Object(entries.collect());
+    if let Some(google) = payload.get_mut("google") {
+        google["models"]["gemini-test"] = json!({"id":"gemini-test"});
+    }
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
+    let partial_id = sample.id;
     let fixture = Router::new()
         .route(
             "/api.json",
@@ -86,7 +87,10 @@ async fn refresh_persists_suggestions_without_changing_the_active_gateway() {
                 }
             }),
         )
-        .route("/partial", get(|| async { Json(json!({"google": {}})) }))
+        .route(
+            "/partial",
+            get(move || async move { Json(json!({ partial_id: {} })) }),
+        )
         .route(
             "/offline",
             get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
@@ -123,14 +127,17 @@ async fn refresh_persists_suggestions_without_changing_the_active_gateway() {
         } else {
             "team/new"
         };
-        assert_eq!(provider["models"], json!([expected]));
+        assert_eq!(
+            provider["models"],
+            json!([{"id": expected, "type": "chat"}])
+        );
     }
     assert!(
         updated
             .as_array()
             .unwrap()
             .iter()
-            .any(|p| p["id"] == "openai" && p["name"] == "OpenAI")
+            .any(|p| p["id"] == sample.id && p["name"] == sample.name)
     );
     for endpoint in ["partial", "offline"] {
         assert_eq!(
@@ -156,7 +163,7 @@ async fn refresh_persists_suggestions_without_changing_the_active_gateway() {
             .config
             .models
             .iter()
-            .any(|model| model.id == "openai/independent-model")
+            .any(|model| model.id == independent_model)
     );
     reopened
         .database

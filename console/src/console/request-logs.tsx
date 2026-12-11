@@ -12,11 +12,12 @@ interface Language { c: Copy; locale: Locale }
 
 function protocol(log: RequestLog) {
   const names: Record<string, string> = {
-    openai_chat: "Chat Completions",
-    openai_responses: "Responses",
-    openai_embedding: "Embeddings",
-    anthropic: "Messages",
-    gemini: "Gemini generateContent",
+    "chat-completions": "Chat Completions",
+    responses: "Responses",
+    embeddings: "Embeddings",
+    messages: "Messages",
+    "generate-content": "Generate Content",
+    models: "Models",
   };
   return names[log.protocol ?? ""] ?? log.protocol ?? "—";
 }

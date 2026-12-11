@@ -21,8 +21,16 @@ interface Summary {
 
 export type ResourceKind = "models" | "providers" | "mcps" | "keys";
 export type ProviderAuth = { type: "bearer" } | { type: "header"; name: string };
+export type ApiId =
+  | "chat-completions"
+  | "responses"
+  | "messages"
+  | "generate-content"
+  | "embeddings";
+
 export interface Resource {
   id: string;
+  alias?: string | null;
   name?: string | null;
   api_base?: string | null;
   auth?: ProviderAuth | null;
@@ -31,7 +39,25 @@ export interface Resource {
   url?: string;
   allowed_tools?: string[];
 }
-export interface CatalogProvider { id: string; name: string; models: string[] }
+
+export interface CatalogModel {
+  id: string;
+  type?: "chat" | "embedding";
+  apis?: ApiId[];
+  context?: number;
+  output?: number;
+  reasoning?: boolean;
+  tools?: boolean;
+  vision?: boolean;
+}
+
+export interface CatalogProvider {
+  id: string;
+  name: string;
+  doc?: string;
+  key_env?: string;
+  models: (CatalogModel | string)[];
+}
 interface Settings { log_retention_days: number }
 export interface Session { password_set: boolean; authenticated: boolean }
 
@@ -132,9 +158,11 @@ export async function getResources(signal: AbortSignal) {
   const [models, providers, keys] = await Promise.all(
     ["models", "providers", "keys"].map(path => read<Resource[]>(path, signal)),
   );
+  const first = models[0];
+  const firstPublic = first ? (first.alias ?? (first.id.includes("/") ? first.id.slice(first.id.indexOf("/") + 1) : first.id)) : null;
   return {
     models: models.length,
-    firstModel: models[0]?.id ?? null,
+    firstModel: firstPublic,
     providers: providers.length,
     keys: keys.length,
   };

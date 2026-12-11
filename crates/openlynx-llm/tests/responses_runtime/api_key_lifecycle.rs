@@ -7,7 +7,7 @@ async fn inactive_keys_fail_before_admission_for_every_surface() {
         for anonymous in [false, true] {
             let fixture = upstream("openai", "normal").await;
             let config: Config = serde_json::from_value(json!({
-                "providers":{"p":{"kind":"openai","base_url":format!("{}/v1",fixture.base),"api_key":"upstream-secret","native_chat":native}},
+                "providers":{"p":{"endpoints":["/v1/chat/completions","/v1/embeddings"],"base_url":fixture.base,"api_key":"upstream-secret","native_chat":native}},
                 "models":{"public":{"provider":"p","upstream_model":"internal","workloads":["chat","embedding"],"subjects":["alice"],"allow_anonymous":anonymous}}
             })).unwrap();
             let keys = KeyAuth::new(vec![
@@ -142,7 +142,7 @@ async fn expiry_is_checked_after_a_slow_request_body_arrives() {
     }])
     .unwrap();
     let config = serde_json::from_value(json!({
-        "providers":{"p":{"kind":"openai","base_url":format!("{}/v1",fixture.base)}},
+        "providers":{"p":{"api":"chat-completions","base_url":format!("{}/v1",fixture.base)}},
         "models":{"public":{"provider":"p","upstream_model":"internal","subjects":["alice"],"workloads":["chat"]}}
     })).unwrap();
     let limit = ConcurrencyLimit::new(1).unwrap();

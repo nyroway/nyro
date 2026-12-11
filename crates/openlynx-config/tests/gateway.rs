@@ -46,7 +46,10 @@ fn minimal_custom_gateway_uses_one_target_and_a_separate_client_key() {
     assert_eq!(model.backends.len(), 1);
     assert_eq!(model.backends[0].upstream_model, "team/model");
     let provider = &config.llm.providers[&model.backends[0].provider];
-    assert_eq!(provider.kind, openlynx_llm::config::ProviderKind::Anthropic);
+    assert_eq!(
+        provider.endpoints[0].api(),
+        openlynx_llm::config::Api::Messages
+    );
     assert_eq!(provider.base_url, "http://localhost:4321");
     assert_eq!(
         String::from(provider.endpoints[0].clone()),
@@ -66,7 +69,10 @@ models: [{id: local-lab/alpha}, {id: local-lab/team/beta}]",
     .unwrap();
     assert_eq!(config.llm.providers.len(), 1);
     let provider = &config.llm.providers["local-lab"];
-    assert_eq!(provider.kind, openlynx_llm::config::ProviderKind::Anthropic);
+    assert_eq!(
+        provider.endpoints[0].api(),
+        openlynx_llm::config::Api::Messages
+    );
     assert_eq!(provider.api_key.as_deref(), Some("test-upstream"));
     assert!(provider.auth.is_none());
     assert_eq!(
@@ -438,21 +444,19 @@ fn quick_model_errors_reject_invalid_sources_and_never_substitute_a_different_ke
 #[test]
 fn builtin_models_use_the_catalog_key_and_keep_workloads_independent() {
     use openlynx_llm::Workload::{Chat, Embedding};
-    for (id, variable, workloads) in [
-        ("openai/future", "OPENAI_API_KEY", &[Chat, Embedding][..]),
-        ("anthropic/new-claude", "ANTHROPIC_API_KEY", &[Chat][..]),
-        (
-            "google/new-gemini",
-            "GOOGLE_API_KEY",
-            &[Chat, Embedding][..],
-        ),
-        (
-            "openrouter/acme/new-model",
-            "OPENROUTER_API_KEY",
-            &[Chat, Embedding][..],
-        ),
-    ] {
-        let config = Config::from_model(id.into(), None, |name| {
+    for provider in openlynx_provider::PROVIDERS {
+        let variable = provider.key_env.expect("built-in provider key_env");
+        let has_embeddings = provider
+            .endpoints
+            .iter()
+            .any(|e| e.api == openlynx_provider::Api::Embeddings);
+        let workloads = if has_embeddings {
+            &[Chat, Embedding][..]
+        } else {
+            &[Chat][..]
+        };
+        let id = format!("{}/future-model", provider.id);
+        let config = Config::from_model(id.clone(), None, |name| {
             assert_eq!(name, variable);
             Some("vendor-secret".into())
         })
@@ -475,20 +479,35 @@ fn stored_gateway() -> StoredConfig {
 
 #[test]
 fn catalog_suggestions_fit_the_configured_provider_and_console_resource_id() {
-    // 11 bytes for "openrouter/" plus 679 three-byte characters equals 2048.
-    let exact_limit = "界".repeat(679);
+    let mut cases: Vec<(&str, String, bool)> = Vec::new();
+    if openlynx_provider::find("google").is_some() {
+        cases.extend([
+            ("google", "gemini-2.5-flash".into(), true),
+            ("google", "models/gemini-2.5-flash".into(), true),
+            ("google", "team/gemini".into(), false),
+            ("google", "models/models/gemini".into(), false),
+        ]);
+    }
+    let other = openlynx_provider::PROVIDERS
+        .iter()
+        .copied()
+        .find(|p| p.id != "google")
+        .unwrap_or(openlynx_provider::PROVIDERS[0]);
+    let remaining = 2048 - (other.id.len() + 1);
+    let exact_limit = format!(
+        "{}{}",
+        "界".repeat(remaining / 3),
+        "a".repeat(remaining % 3)
+    );
     let over_limit = format!("{exact_limit}x");
-    for (provider, model, expected) in [
-        ("google", "gemini-2.5-flash", true),
-        ("google", "models/gemini-2.5-flash", true),
-        ("google", "team/gemini", false),
-        ("google", "models/models/gemini", false),
-        ("openrouter", "~team/内测 v1:free", true),
-        ("openrouter", exact_limit.as_str(), true),
-        ("openrouter", over_limit.as_str(), false),
-    ] {
+    cases.extend([
+        (other.id, "~team/内测 v1:free".into(), true),
+        (other.id, exact_limit, true),
+        (other.id, over_limit, false),
+    ]);
+    for (provider, model, expected) in cases {
         assert_eq!(
-            accepts_catalog_model(provider, model),
+            accepts_catalog_model(provider, &model),
             expected,
             "{provider}/{model}"
         );
@@ -502,6 +521,7 @@ fn catalog_suggestions_fit_the_configured_provider_and_console_resource_id() {
         });
         stored.models.push(Model {
             id: format!("{provider}/{model}"),
+            alias: None,
             api_base: None,
             api_key: None,
         });
@@ -523,6 +543,7 @@ fn console_errors_explain_invalid_routes_without_echoing_keys_urls_or_model_name
     let mut stored = stored_gateway();
     let custom = Model {
         id: "private-marker".into(),
+        alias: None,
         api_base: Some("https://example.test/messages".into()),
         api_key: Some("private-marker".into()),
     };
@@ -546,6 +567,7 @@ fn console_errors_explain_invalid_routes_without_echoing_keys_urls_or_model_name
     assert_console_error(&stored, "requires api_base");
     stored.models[0] = Model {
         id: "deepseek/private-marker".into(),
+        alias: None,
         api_base: None,
         api_key: None,
     };
@@ -590,6 +612,7 @@ fn stored_ids_fit_in_console_item_paths() {
     stored.mcps.clear();
     stored.models.push(Model {
         id: ".".into(),
+        alias: None,
         api_base: Some("https://example.test/messages".into()),
         api_key: Some("key".into()),
     });
@@ -637,6 +660,7 @@ fn stored_routes_use_literal_values_and_share_the_local_identity() {
     });
     stored.models.push(Model {
         id: "deepseek/team/model".into(),
+        alias: None,
         api_base: None,
         api_key: None,
     });
@@ -697,4 +721,52 @@ fn stored_size_limit_counts_the_entire_serialized_snapshot() {
     assert!(stored.check_size().is_err());
     assert!(stored.compile().is_err());
     assert_console_error(&stored, "size limit");
+}
+
+#[test]
+fn model_aliases_separate_public_names_from_upstream_models() {
+    let builtin = openlynx_provider::PROVIDERS[0].id;
+    let config = load(&format!(
+        "providers:
+  - {{id: {builtin}, api_key: builtin-key}}
+  - {{id: openlynx-7f3a9c2e, name: Custom Lab, api_base: env.ENDPOINT, api_key: lab-key}}
+models:
+  - {{id: {builtin}/upstream-m1, alias: aliased}}
+  - {{id: openlynx-7f3a9c2e/upstream-m1}}
+  - {{id: openlynx/upstream-real, alias: my-alias, api_base: env.ENDPOINT, api_key: single-key}}"
+    ))
+    .unwrap();
+    assert_eq!(
+        config.llm.models["aliased"].backends[0].upstream_model,
+        "upstream-m1"
+    );
+    assert_eq!(config.llm.models["aliased"].backends[0].provider, builtin);
+    assert_eq!(
+        config.llm.models["upstream-m1"].backends[0].provider,
+        "openlynx-7f3a9c2e"
+    );
+    assert_eq!(
+        config.llm.models["my-alias"].backends[0].upstream_model,
+        "upstream-real"
+    );
+    assert!(
+        load(&format!(
+            "providers: [{{id: {builtin}, name: Custom, api_base: env.ENDPOINT, api_key: key}}]\nmodels: [{{id: {builtin}/upstream-m1}}]"
+        ))
+        .is_err()
+    );
+    assert!(
+        load(&format!(
+            "providers: [{{id: {builtin}, api_key: k}}]\nmodels: [{{id: {builtin}/a, alias: same}}, {{id: {builtin}/b, alias: same}}]"
+        ))
+        .is_err()
+    );
+    for invalid_alias in ["\"\"", "\" padded\"", "\"bad\\nalias\""] {
+        assert!(
+            load(&format!(
+                "providers: [{{id: {builtin}, api_key: k}}]\nmodels: [{{id: {builtin}/a, alias: {invalid_alias}}}]",
+            ))
+            .is_err()
+        );
+    }
 }

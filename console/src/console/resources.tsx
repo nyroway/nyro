@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import {
-  Building2, Check, ChevronRight, Copy as CopyIcon, Grid2X2, KeyRound, Plug, Plus, RefreshCw, Search,
+  Building2, Check, ChevronRight, Copy as CopyIcon, ExternalLink, Grid2X2, KeyRound, Plug, Plus, RefreshCw, Search,
 } from "lucide-react";
 import { NavLink } from "react-router-dom";
 import {
@@ -9,13 +9,14 @@ import {
   type CatalogProvider, type Resource, type ResourceKind,
 } from "./api";
 import type { Copy } from "./copy";
-import { AddModels } from "./add-models";
-import { Dialog } from "./dialog";
+import { AddModels, type SelectedModelItem } from "./add-models";
+import { Dialog, type DialogLayout } from "./dialog";
+import { LlmSnippetBox } from "./llm-snippet";
 import { ProviderCards } from "./provider-cards";
 import { ProviderKeyForm } from "./provider-key-form";
 import { ProviderTile } from "./provider-logo";
 import { QueryError } from "./request-logs";
-import { modelName, providerOptions, viewResource, type ProviderOption } from "./resource-fields";
+import { isGeneratedCustomId, modelName, providerOptions, viewResource, type ProviderOption } from "./resource-fields";
 import { ResourceForm } from "./resource-form";
 import { useToast } from "./toast-context";
 
@@ -50,14 +51,21 @@ export function Resources({ kind, c, catalogRefresh }: {
   const [selection, select] = useState<Selection | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [namePreview, setNamePreview] = useState("");
   const activeCopy = useRef<AbortController | null>(null);
   useEffect(() => () => activeCopy.current?.abort(), []);
   const [copied, setCopied] = useState<string | null>(null);
+  const [copiedModel, setCopiedModel] = useState<string | null>(null);
   useEffect(() => {
     if (copied === null) return;
     const timer = window.setTimeout(() => setCopied(null), 2000);
     return () => window.clearTimeout(timer);
   }, [copied]);
+  useEffect(() => {
+    if (copiedModel === null) return;
+    const timer = window.setTimeout(() => setCopiedModel(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [copiedModel]);
 
   const client = useQueryClient();
   const notify = useToast();
@@ -85,10 +93,10 @@ export function Resources({ kind, c, catalogRefresh }: {
   const term = search.trim().toLowerCase();
   const entries = kind === "providers" ? [] : rows
     .map(row => ({ row, view: viewResource(kind, row, providers, c) }))
-    .filter(({ row, view }) => !term || [row.id, view.title, ...view.columns].flat().some(value => value.toLowerCase().includes(term)));
+    .filter(({ row, view }) => !term || [row.id, row.alias ?? "", view.title, ...view.columns].flat().some(value => value.toLowerCase().includes(term)));
   const row = selection && "row" in selection ? selection.row : undefined;
   const detail = row && viewResource(kind, row, providers, c);
-  const customProviderForm = kind === "providers" && (selection?.mode === "create" || (selection?.mode === "edit" && row?.api_base));
+  const customProviderForm = kind === "providers" && (selection?.mode === "create" || (selection?.mode === "edit" && Boolean(row?.api_base)));
   const queries = modelSection ? [list, related] : [list];
   const ready = queries.every(query => query.data !== undefined);
   const failed = queries.find(query => query.isError);
@@ -97,6 +105,7 @@ export function Resources({ kind, c, catalogRefresh }: {
   function open(next: Selection | null) {
     activeCopy.current?.abort();
     setError("");
+    setNamePreview("");
     select(next);
   }
 
@@ -139,11 +148,11 @@ export function Resources({ kind, c, catalogRefresh }: {
     }
   }
 
-  async function createResource(kind: "providers" | "models", body: object) {
-    const added = await saveResource(kind, undefined, body);
-    const queryKey = ["console", "list", kind];
+  async function createResource(targetKind: "providers" | "models", body: object) {
+    const added = await saveResource(targetKind, undefined, body);
+    const queryKey = ["console", "list", targetKind];
     await client.cancelQueries({ queryKey, exact: true });
-    client.setQueryData<Resource[]>(queryKey, current => [...(current ?? []).filter(row => row.id !== added.id), added]);
+    client.setQueryData<Resource[]>(queryKey, current => [...(current ?? []).filter(r => r.id !== added.id), added]);
     return added;
   }
 
@@ -158,11 +167,12 @@ export function Resources({ kind, c, catalogRefresh }: {
     return write(() => createResource("providers", { id, api_key }), undefined, false);
   }
 
-  async function batchAddModels(ids: string[]) {
-    if (!ids.length) return;
+  async function batchAddModels(items: SelectedModelItem[]) {
+    if (!items.length) return;
     await write(async () => {
-      for (const modelId of ids) {
-        await createResource("models", { id: modelId });
+      for (const item of items) {
+        const body = item.alias ? { id: item.id, alias: item.alias } : { id: item.id };
+        await createResource("models", body);
       }
     }, c.saved);
   }
@@ -184,6 +194,25 @@ export function Resources({ kind, c, catalogRefresh }: {
       return map;
     }, new Map<string, typeof entries>()).entries())
     : [];
+
+  const dialogLayout: DialogLayout = selection?.mode === "addModels"
+    ? "picker"
+    : selection?.mode === "connect"
+      || selection?.mode === "delete"
+      || selection?.mode === "rotate"
+      || selection?.mode === "copy"
+      || (kind === "keys" && (selection?.mode === "create" || selection?.mode === "edit" || selection?.mode === "detail"))
+      || (kind === "providers" && selection?.mode === "edit" && !customProviderForm)
+      ? "compact"
+      : "default";
+
+  const formHandlesError = Boolean(
+    selection && (selection.mode === "addModels" || selection.mode === "create" || selection.mode === "edit"),
+  );
+
+  const selectedProviderCatalog = kind === "providers" && row
+    ? providers.find(p => p.id === row.id)?.catalog
+    : undefined;
 
   return (
     <section className="page-wrap">
@@ -264,7 +293,7 @@ export function Resources({ kind, c, catalogRefresh }: {
           c={c}
           onConnect={provider => open({ mode: "connect", provider })}
           onBrowse={providerId => open({ mode: "addModels", providerId })}
-          onManage={row => open({ mode: "detail", row })}
+          onManage={targetRow => open({ mode: "detail", row: targetRow })}
         />
       ) : kind === "models" && entries.length > 0 ? (
         <div className="group-stack">
@@ -273,15 +302,19 @@ export function Resources({ kind, c, catalogRefresh }: {
             const providerInfo = providers.find(p => p.id === ns);
             const groupTitle = isCustom ? c.noModelsInGroup : (providerInfo?.name ?? ns);
             const credential = providerInfo?.credential;
+            const showNsSubtitle = Boolean(credential?.api_base && !isGeneratedCustomId(ns) && groupTitle !== ns);
             return (
               <div key={ns} className="group-card">
                 <div className="group-head">
-                  <ProviderTile provider={ns} kind={isCustom || credential?.api_base ? "custom" : "model"} />
+                  <ProviderTile
+                    provider={credential?.api_base ? groupTitle : ns}
+                    kind={isCustom || credential?.api_base ? "custom" : "model"}
+                  />
                   <div>
                     <h2>{groupTitle}</h2>
                     <small>
                       {(groupEntries.length === 1 ? c.modelCountOne : c.modelsCount).replace("{n}", String(groupEntries.length))}
-                      {credential?.api_base && groupTitle !== ns && ` · ${ns}`}
+                      {showNsSubtitle && ` · ${ns}`}
                     </small>
                   </div>
                   <div className="group-right">
@@ -289,6 +322,17 @@ export function Resources({ kind, c, catalogRefresh }: {
                       <span className={"chip " + (credential ? "ok" : "warn")}>
                         <i />{credential ? c.configured : c.needsKeyBadge}
                       </span>
+                    )}
+                    {!isCustom && (
+                      <button
+                        type="button"
+                        className="icon-button sm"
+                        aria-label={c.addModelsFor(groupTitle)}
+                        title={c.addModelsFor(groupTitle)}
+                        onClick={() => open({ mode: "addModels", providerId: ns })}
+                      >
+                        <Plus />
+                      </button>
                     )}
                   </div>
                 </div>
@@ -303,43 +347,53 @@ export function Resources({ kind, c, catalogRefresh }: {
                       </tr>
                     </thead>
                     <tbody>
-                      {groupEntries.map(({ row: itemRow, view }) => (
-                        <tr key={itemRow.id} onClick={() => open({ mode: "detail", row: itemRow })}>
-                          <td>
-                            <div className="cell-inline">
-                              <button
-                                type="button"
-                                className="target"
-                                aria-label={view.title}
-                                onClick={e => { e.stopPropagation(); open({ mode: "detail", row: itemRow }); }}
-                              >
-                                <span><strong className="mono">{view.title}</strong></span>
-                              </button>
-                              <button
-                                type="button"
-                                className="icon-button sm row-copy"
-                                aria-label={c.copyName}
-                                title={c.copyName}
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  navigator.clipboard?.writeText(view.title).then(() => notify(c.copiedModel)).catch(() => {});
-                                }}
-                              >
-                                <CopyIcon />
-                              </button>
-                            </div>
-                          </td>
-                          <td className="secondary-col">
-                            <span className="mono" style={{ color: "var(--text-3)", fontSize: "12.5px" }}>{itemRow.id}</span>
-                          </td>
-                          <td className="optional-col">
-                            <span className="mono" style={{ color: "var(--text-2)", fontSize: "12.5px" }}>
-                              {typeof view.columns[1] === "string" ? view.columns[1] : "—"}
-                            </span>
-                          </td>
-                          <td><ChevronRight aria-hidden="true" /></td>
-                        </tr>
-                      ))}
+                      {groupEntries.map(({ row: itemRow, view }) => {
+                        const upstream = modelName(itemRow.id).name;
+                        const hasAlias = Boolean(itemRow.alias && itemRow.alias !== upstream);
+                        return (
+                          <tr key={itemRow.id} onClick={() => open({ mode: "detail", row: itemRow })}>
+                            <td>
+                              <div className="cell-inline">
+                                <button
+                                  type="button"
+                                  className="target"
+                                  aria-label={view.title}
+                                  onClick={e => { e.stopPropagation(); open({ mode: "detail", row: itemRow }); }}
+                                >
+                                  <span>
+                                    <strong className="mono">{view.title}</strong>
+                                    {hasAlias && <small>→ {upstream}</small>}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="icon-button sm row-copy"
+                                  aria-label={c.copyName}
+                                  title={c.copyName}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    navigator.clipboard?.writeText(view.title).then(() => {
+                                      setCopiedModel(itemRow.id);
+                                      notify(c.copiedModel);
+                                    }).catch(() => {});
+                                  }}
+                                >
+                                  {copiedModel === itemRow.id ? <Check /> : <CopyIcon />}
+                                </button>
+                              </div>
+                            </td>
+                            <td className="secondary-col">
+                              <span className="mono" style={{ color: "var(--text-3)", fontSize: "12.5px" }}>{itemRow.id}</span>
+                            </td>
+                            <td className="optional-col">
+                              <span className="mono" style={{ color: "var(--text-2)", fontSize: "12.5px" }}>
+                                {typeof view.columns[1] === "string" ? view.columns[1] : "—"}
+                              </span>
+                            </td>
+                            <td><ChevronRight aria-hidden="true" /></td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -415,6 +469,13 @@ export function Resources({ kind, c, catalogRefresh }: {
             <div className="feedback">
               <config.icon />
               <strong>{term ? c.noResults : c.noResources}</strong>
+              {term ? (
+                <button type="button" className="button sm" onClick={() => setSearch("")}>{c.clearSearch}</button>
+              ) : kind === "models" ? (
+                <button type="button" className="button primary sm" onClick={() => open({ mode: "addModels" })}>
+                  <Plus />{c.addModels}
+                </button>
+              ) : null}
             </div>
           )}
         </div>
@@ -422,9 +483,15 @@ export function Resources({ kind, c, catalogRefresh }: {
 
       {selection && (
         <Dialog
-          key={selection.mode}
-          layout={selection.mode === "addModels" ? "picker" : selection.mode === "connect" || customProviderForm ? "compact" : "drawer"}
-          icon={selection.mode === "connect" ? <ProviderTile provider={selection.provider.id} /> : customProviderForm && <ProviderTile kind="custom" />}
+          key={dialogLayout}
+          layout={dialogLayout}
+          icon={
+            selection.mode === "connect"
+              ? <ProviderTile provider={selection.provider.id} />
+              : customProviderForm
+                ? <ProviderTile provider={namePreview || row?.name || row?.id} kind="custom" />
+                : undefined
+          }
           title={
             selection.mode === "connect" ? c.connectTitle(selection.provider.name) :
             selection.mode === "addModels" ? c.addModels :
@@ -450,12 +517,33 @@ export function Resources({ kind, c, catalogRefresh }: {
                   </button>
                 </footer>
               </>
-            ) : <ProviderKeyForm c={c} busy={busy} onSave={key => void connectProvider(selection.provider.id, key)} onCancel={() => open(null)} />
+            ) : (
+              <>
+                {selection.provider.catalog?.doc && (
+                  <div className="modal-doc-row">
+                    <a className="doc-link" href={selection.provider.catalog.doc} target="_blank" rel="noreferrer">
+                      {c.documentation}<ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
+                <ProviderKeyForm c={c} busy={busy} onSave={key => void connectProvider(selection.provider.id, key)} onCancel={() => open(null)} />
+              </>
+            )
           )}
           {selection.mode === "addModels" && (
-            <AddModels providers={providers} models={models} initialProviderId={selection.providerId}
-              c={c} busy={busy} onConnect={connectProvider} onAdd={batchAddModels} onCancel={() => open(null)}
-              onClearError={() => setError("")} onCustom={body => void write(() => createResource("models", body), c.saved)} />
+            <AddModels
+              providers={providers}
+              models={models}
+              initialProviderId={selection.providerId}
+              c={c}
+              busy={busy}
+              error={error}
+              onConnect={connectProvider}
+              onAdd={batchAddModels}
+              onCancel={() => open(null)}
+              onClearError={() => setError("")}
+              onCustom={body => void write(() => createResource("models", body), c.saved)}
+            />
           )}
           {selection.mode === "copy" && (
             <>
@@ -474,8 +562,10 @@ export function Resources({ kind, c, catalogRefresh }: {
               row={row}
               providers={providers}
               busy={busy}
+              error={error}
               c={c}
               cancel={() => open(null)}
+              onNamePreview={customProviderForm ? setNamePreview : undefined}
               onSave={kind === "providers" && selection.mode === "create" ? addProvider : body => void write(() => saveResource(kind, row?.id, body), c.saved)}
             />
           )}
@@ -500,6 +590,16 @@ export function Resources({ kind, c, catalogRefresh }: {
                   </div>
                 ))}
               </dl>
+
+              {selectedProviderCatalog?.doc && (
+                <a className="doc-link" href={selectedProviderCatalog.doc} target="_blank" rel="noreferrer">
+                  {c.documentation}<ExternalLink size={12} aria-hidden="true" />
+                </a>
+              )}
+
+              {kind === "models" && (
+                <LlmSnippetBox origin={origin} model={detail.title} c={c} tabs={["cURL", "Python"]} />
+              )}
 
               {kind === "mcps" && (
                 <div className="code-box" style={{ margin: 0 }}>
@@ -574,7 +674,7 @@ export function Resources({ kind, c, catalogRefresh }: {
             </>
           )}
 
-          {error && <p role="alert" className="form-error">{error}</p>}
+          {error && !formHandlesError && <p role="alert" className="form-error">{error}</p>}
         </Dialog>
       )}
     </section>

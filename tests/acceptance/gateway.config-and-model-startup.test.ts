@@ -104,12 +104,12 @@ test('YAML and one-model startup serve the configured model and isolate headless
       for (const value of [envKey, yamlKey, upstreamKey, 'Endpoint index:']) assert.ok(!logs.includes(value));
     }
     const port = await freePort();
-    await withGateway(dir, 'openrouter', ['--model', 'openrouter/openrouter/free', '--listen', `127.0.0.1:${port}`], async () => {
+    await withGateway(dir, 'openai-slashed', ['--model', 'openai/acme/free', '--listen', `127.0.0.1:${port}`], async () => {
       await waitReady(port);
       assert.deepEqual((await request(port, 'GET', '/')).endpoints, { models: '/v1/models', chat, embedding });
       const models = await request(port, 'GET', '/v1/models', undefined, { key: envKey });
-      assert.deepEqual(models.data.map((m: {id: string; owned_by: string}) => [m.id, m.owned_by]), [['openrouter/free', 'OpenLynx']]);
-    }, { HOME: home, USERPROFILE: home, OPENLYNX_CLIENT_KEY: envKey, OPENROUTER_API_KEY: 'catalog-test-key' });
+      assert.deepEqual(models.data.map((m: {id: string; owned_by: string}) => [m.id, m.owned_by]), [['acme/free', 'OpenLynx']]);
+    }, { HOME: home, USERPROFILE: home, OPENLYNX_CLIENT_KEY: envKey, OPENAI_API_KEY: 'catalog-test-key' });
     const data = join(home, '.openlynx');
     assert.ok(!existsSync(data));
     await mkdir(data, { mode: 0o700 });

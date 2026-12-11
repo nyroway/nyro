@@ -1,8 +1,8 @@
 use super::Failure;
 use crate::{
     Request, Workload,
-    codec::{ChatFormat, anthropic, gemini, openai},
-    config::ProviderKind,
+    codec::{anthropic, gemini, openai},
+    config::Api,
 };
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use serde_json::Value;
@@ -19,8 +19,7 @@ pub mod paths {
 }
 
 pub(super) struct Endpoint {
-    pub kind: ProviderKind,
-    pub format: ChatFormat,
+    pub api: Api,
     pub workload: Workload,
     pub(super) model: Option<String>,
     pub(super) streaming: bool,
@@ -29,7 +28,7 @@ pub(super) struct Endpoint {
 #[derive(Clone, Copy)]
 pub(super) enum Route {
     Models,
-    Inference(ChatFormat, Workload),
+    Inference(Api),
     Unknown,
 }
 
@@ -37,12 +36,12 @@ impl Route {
     pub(super) fn identify(path: &str) -> Self {
         match path {
             paths::MODELS => Self::Models,
-            paths::CHAT_COMPLETIONS => Self::Inference(ChatFormat::OpenAiChat, Workload::Chat),
-            paths::RESPONSES => Self::Inference(ChatFormat::OpenAiResponses, Workload::Chat),
-            paths::EMBEDDINGS => Self::Inference(ChatFormat::OpenAiChat, Workload::Embedding),
-            paths::MESSAGES => Self::Inference(ChatFormat::Anthropic, Workload::Chat),
+            paths::CHAT_COMPLETIONS => Self::Inference(Api::ChatCompletions),
+            paths::RESPONSES => Self::Inference(Api::Responses),
+            paths::EMBEDDINGS => Self::Inference(Api::Embeddings),
+            paths::MESSAGES => Self::Inference(Api::Messages),
             path if path.starts_with("/v1beta/models/") || path.starts_with("/v1/models/") => {
-                Self::Inference(ChatFormat::Gemini, Workload::Chat)
+                Self::Inference(Api::GenerateContent)
             }
             _ => Self::Unknown,
         }
@@ -50,30 +49,29 @@ impl Route {
 
     pub(super) fn protocol(self) -> &'static str {
         match self {
-            Self::Models => "openai_models",
-            Self::Inference(format, workload) => crate::observation::protocol(format, workload),
+            Self::Models => "models",
+            Self::Inference(api) => api.as_str(),
             Self::Unknown => "unknown",
         }
     }
 
-    pub(super) fn kind(self) -> ProviderKind {
+    pub(super) fn api(self) -> Option<Api> {
         match self {
-            Self::Inference(ChatFormat::Anthropic, _) => ProviderKind::Anthropic,
-            Self::Inference(ChatFormat::Gemini, _) => ProviderKind::Gemini,
-            _ => ProviderKind::Openai,
+            Self::Inference(api) => Some(api),
+            _ => None,
         }
     }
 
     pub(super) fn parse(self, uri: &Uri, method: &Method) -> Result<Endpoint, Failure> {
-        let Self::Inference(format, workload) = self else {
+        let Self::Inference(api) = self else {
             return Err(Failure::new(
                 StatusCode::NOT_FOUND,
                 "not_found",
                 "Unknown endpoint",
             ));
         };
-        let kind = self.kind();
-        let (model, streaming) = if format == ChatFormat::Gemini {
+        let workload = api.workload();
+        let (model, streaming) = if api == Api::GenerateContent {
             let (_, model_path) = uri
                 .path()
                 .split_once("/models/")
@@ -114,10 +112,9 @@ impl Route {
                 "POST is required",
             ));
         }
-        validate_query(uri, kind, streaming)?;
+        validate_query(uri, Some(api), streaming)?;
         Ok(Endpoint {
-            kind,
-            format,
+            api,
             workload,
             model,
             streaming,
@@ -127,18 +124,12 @@ impl Route {
 
 impl Endpoint {
     pub(super) fn decode(&self, value: Value) -> Result<Request, Failure> {
-        let result = match (self.format, self.workload) {
-            (ChatFormat::OpenAiChat, Workload::Embedding) => {
-                openai::decode_embedding(value).map(Request::Embedding)
-            }
-            (ChatFormat::OpenAiChat, Workload::Chat) => {
-                openai::decode_chat(value).map(Request::Chat)
-            }
-            (ChatFormat::OpenAiResponses, _) => {
-                openai::responses::decode_chat(value).map(Request::Chat)
-            }
-            (ChatFormat::Anthropic, _) => anthropic::decode_chat(value).map(Request::Chat),
-            (ChatFormat::Gemini, _) => gemini::decode_chat(
+        let result = match self.api {
+            Api::Embeddings => openai::decode_embedding(value).map(Request::Embedding),
+            Api::ChatCompletions => openai::decode_chat(value).map(Request::Chat),
+            Api::Responses => openai::responses::decode_chat(value).map(Request::Chat),
+            Api::Messages => anthropic::decode_chat(value).map(Request::Chat),
+            Api::GenerateContent => gemini::decode_chat(
                 value,
                 self.model.as_deref().expect("Gemini path model"),
                 self.streaming,
@@ -149,7 +140,7 @@ impl Endpoint {
     }
 }
 
-pub(super) fn credential(kind: ProviderKind, headers: &HeaderMap) -> Result<Option<&str>, Failure> {
+pub(super) fn credential(api: Option<Api>, headers: &HeaderMap) -> Result<Option<&str>, Failure> {
     let names = ["authorization", "x-api-key", "x-goog-api-key"];
     let mut supplied = names
         .into_iter()
@@ -169,8 +160,8 @@ pub(super) fn credential(kind: ProviderKind, headers: &HeaderMap) -> Result<Opti
             }
             secret
         }
-        "x-api-key" if kind == ProviderKind::Anthropic => value,
-        "x-goog-api-key" if kind == ProviderKind::Gemini => value,
+        "x-api-key" if api == Some(Api::Messages) => value,
+        "x-goog-api-key" if api == Some(Api::GenerateContent) => value,
         _ => return Err(Failure::unauthorized()),
     };
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_graphic()) {
@@ -179,11 +170,7 @@ pub(super) fn credential(kind: ProviderKind, headers: &HeaderMap) -> Result<Opti
     Ok(Some(value))
 }
 
-pub(super) fn validate_query(
-    uri: &Uri,
-    kind: ProviderKind,
-    streaming: bool,
-) -> Result<(), Failure> {
+pub(super) fn validate_query(uri: &Uri, api: Option<Api>, streaming: bool) -> Result<(), Failure> {
     // Parse percent-encoded query keys too; credentials are accepted only in headers.
     if let Some(query) = uri.query() {
         let url = reqwest::Url::parse(&format!("http://localhost/?{query}"))
@@ -193,7 +180,12 @@ pub(super) fn validate_query(
             if key == "key" || key == "api_key" || key == "access_token" {
                 return Err(Failure::unauthorized());
             }
-            if kind != ProviderKind::Gemini || !streaming || key != "alt" || value != "sse" || alt {
+            if api != Some(Api::GenerateContent)
+                || !streaming
+                || key != "alt"
+                || value != "sse"
+                || alt
+            {
                 return Err(Failure::invalid("Unsupported query parameter"));
             }
             alt = true;

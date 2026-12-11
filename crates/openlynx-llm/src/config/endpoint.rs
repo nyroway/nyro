@@ -1,5 +1,5 @@
-use super::{OpenAiApi, ProviderKind};
-use crate::{Workload, codec::ChatFormat};
+use super::Api;
+use crate::Workload;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
@@ -52,32 +52,22 @@ impl EndpointPath {
         matches!(self.gemini_target(), Some((_, "%7Bmodel%7D" | "{model}")))
     }
 
-    pub fn kind(&self) -> ProviderKind {
+    pub fn api(&self) -> Api {
         if self.path().ends_with("/messages") {
-            ProviderKind::Anthropic
+            Api::Messages
         } else if self.gemini_target().is_some() {
-            ProviderKind::Gemini
+            Api::GenerateContent
+        } else if self.path().ends_with("/responses") {
+            Api::Responses
+        } else if self.path().ends_with("/embeddings") {
+            Api::Embeddings
         } else {
-            ProviderKind::Openai
+            Api::ChatCompletions
         }
-    }
-
-    pub fn api(&self) -> Option<OpenAiApi> {
-        self.path()
-            .ends_with("/responses")
-            .then_some(OpenAiApi::Responses)
     }
 
     pub fn workload(&self) -> Workload {
-        if self.path().ends_with("/embeddings") {
-            Workload::Embedding
-        } else {
-            Workload::Chat
-        }
-    }
-
-    pub(crate) fn format(&self) -> ChatFormat {
-        ChatFormat::for_provider(self.kind(), self.api())
+        self.api().workload()
     }
 
     pub(crate) fn resolve(&self, mut origin: Url, model: &str, streaming: bool) -> Url {

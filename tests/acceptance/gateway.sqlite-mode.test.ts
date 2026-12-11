@@ -266,7 +266,8 @@ test("SQLite resources, request logs and live changes persist across gateway res
     const newTarget = "/new/v1/chat/completions";
     const initialTarget = oldTarget + "?token=" + querySecret;
     const url = upstream.url;
-    const provider = { id: "openai", api_key: "sqlite-provider-test-key" };
+    let builtinId = "openai";
+    let provider = { id: builtinId, api_key: "sqlite-provider-test-key" };
     const model = { id: MODEL, api_base: url + initialTarget, api_key: VENDOR_KEY };
     const service = { id: "files", url: url + "/tools", api_key: UPSTREAM, allowed_tools: ["read"] };
     let defaultKey = "";
@@ -321,6 +322,9 @@ test("SQLite resources, request logs and live changes persist across gateway res
       assert.notEqual(client, defaultKey);
       await admin("POST", "keys", { id: "desktop" }, { expect: clientErrors });
       assert.deepEqual(await admin("PUT", "keys/desktop", { id: "desktop" }), { id: "desktop" });
+      const [{ id: firstBuiltin }] = await admin("GET", "provider-catalog");
+      builtinId = firstBuiltin;
+      provider = { id: builtinId, api_key: "sqlite-provider-test-key" };
       for (const [kind, resource] of [["providers", provider], ["models", model], ["mcps", service]] as const) {
         const view = await admin("POST", kind, resource, { expect: 201 });
         assert.equal(view.id, resource.id);
@@ -332,7 +336,7 @@ test("SQLite resources, request logs and live changes persist across gateway res
         assert.deepEqual([rejected.status, rejected.outcome], [405, "error"], path);
       }
       const resources = [
-        ["providers", "providers/openai", ["openai"]], ["models", modelPath, [MODEL]],
+        ["providers", `providers/${builtinId}`, [builtinId]], ["models", modelPath, [MODEL]],
         ["mcps", "mcps/files", ["files"]], ["keys", "keys/desktop", ["default", "desktop"]],
       ] as const;
       for (const [kind, path, expected] of resources) {
@@ -359,7 +363,7 @@ test("SQLite resources, request logs and live changes persist across gateway res
       assert.equal(await chat(client), oldTarget + "?version=2");
       await admin("PUT", modelPath, { id: MODEL, api_base: url + oldTarget });
       assert.equal(await chat(client), oldTarget);
-      await admin("PUT", "providers/openai", { id: "openai" });
+      await admin("PUT", `providers/${builtinId}`, { id: builtinId });
       await mcp(port, undefined, "tools/list", undefined, 401);
       assert.deepEqual(toolNames(await mcp(port, client)), ["read"]);
       await mcp(port, client, "tools/call", "stream", 403);
@@ -391,7 +395,7 @@ test("SQLite resources, request logs and live changes persist across gateway res
       assert.equal((await admin("GET", "logs/summary?kind=mcp")).total_tokens, null);
       const [llm] = await admin("GET", "logs?kind=llm");
       assert.deepEqual([llm.model, llm.protocol, llm.outcome, llm.input_tokens, llm.output_tokens],
-        [PUBLIC_MODEL, "openai_chat", "complete", 4, 2]);
+        [PUBLIC_MODEL, "chat-completions", "complete", 4, 2]);
       assert.ok(history.some((row) => row.kind === "llm" && row.usage_state === "missing" && row.total_tokens === null));
       const [tool] = await admin("GET", "logs?kind=mcp");
       assert.deepEqual([tool.service, tool.method, tool.tool, tool.outcome], ["files", "tools/call", "read", "complete"]);
@@ -425,7 +429,7 @@ test("SQLite resources, request logs and live changes persist across gateway res
       const withoutKey = { ...service, api_key: null, url: url + "/no-token" };
       assert.equal((await admin("PUT", "mcps/files", withoutKey)).has_api_key, false);
       assert.deepEqual((await mcp(port, client, "tools/call", "read")).result.structuredContent, [1, 2]);
-      for (const path of ["keys/desktop", modelPath, "mcps/files", "providers/openai"]) {
+      for (const path of ["keys/desktop", modelPath, "mcps/files", `providers/${builtinId}`]) {
         await admin("DELETE", path, undefined, { expect: 204 });
         await admin("GET", path, undefined, { expect: 404 });
       }

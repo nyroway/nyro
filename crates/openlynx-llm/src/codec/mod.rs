@@ -74,23 +74,8 @@ fn validate_position(event: &crate::ir::PositionedDelta) -> Result<(), CodecErro
 /// Wire API selection is independent of workload and provider credentials.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ChatFormat {
-    OpenAiChat,
-    OpenAiResponses,
-    Anthropic,
-    Gemini,
-}
-
-impl ChatFormat {
-    pub(crate) fn for_provider(
-        kind: crate::config::ProviderKind,
-        api: Option<crate::config::OpenAiApi>,
-    ) -> Self {
-        use crate::config::{OpenAiApi, ProviderKind};
-        match kind {
-            ProviderKind::Openai if api == Some(OpenAiApi::Responses) => Self::OpenAiResponses,
-            ProviderKind::Openai => Self::OpenAiChat,
-            ProviderKind::Anthropic => Self::Anthropic,
-            ProviderKind::Gemini => Self::Gemini,
-        }
-    }
+    ChatCompletions,
+    Responses,
+    Messages,
+    GenerateContent,
 }

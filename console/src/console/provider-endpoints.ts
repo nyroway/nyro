@@ -1,13 +1,32 @@
-const bearerHeader = "Authorization: Bearer ••••";
-const gemini = { name: "Gemini generateContent", suffix: "models/{model}:generateContent", header: "x-goog-api-key: ••••" };
+import type { ApiId } from "./api";
 
-const protocols = [
-  { name: "OpenAI Chat Completions", suffix: "chat/completions", header: bearerHeader },
-  { name: "OpenAI Responses", suffix: "responses", header: bearerHeader },
-  { name: "Anthropic Messages", suffix: "messages", header: "x-api-key: ••••" },
-  { name: "OpenAI Embeddings", suffix: "embeddings", header: bearerHeader },
+const bearerHeader = "Authorization: Bearer ••••";
+
+export interface ProtocolDef {
+  id: ApiId;
+  name: string;
+  suffix: string;
+  header: string;
+}
+
+const gemini: ProtocolDef = {
+  id: "generate-content",
+  name: "generate-content",
+  suffix: "models/{model}:generateContent",
+  header: "x-goog-api-key: ••••",
+};
+
+export const protocols: ProtocolDef[] = [
+  { id: "chat-completions", name: "chat-completions", suffix: "chat/completions", header: bearerHeader },
+  { id: "responses", name: "responses", suffix: "responses", header: bearerHeader },
+  { id: "messages", name: "messages", suffix: "messages", header: "x-api-key: ••••" },
+  { id: "embeddings", name: "embeddings", suffix: "embeddings", header: bearerHeader },
   gemini,
 ];
+
+export function protocolById(id: ApiId): ProtocolDef {
+  return protocols.find(p => p.id === id) ?? protocols[0];
+}
 
 function parseEndpoint(raw: string) {
   const match = /^(https?:\/\/[^/?#]+)([^?#]*)(\?[^#]*)?$/i.exec(raw);
@@ -28,7 +47,8 @@ function geminiTarget(path: string) {
 }
 
 function protocolForPath(path: string, query: string) {
-  if (geminiTarget(path)?.path === path && !new URLSearchParams(query).has("alt")) return gemini;
+  const target = geminiTarget(path);
+  if (target && target.path.toLowerCase() === path.toLowerCase() && !new URLSearchParams(query).has("alt")) return gemini;
   return protocols.find(p => p !== gemini && path.endsWith("/" + p.suffix));
 }
 
@@ -48,6 +68,78 @@ function draftEndpoint(raw: string) {
   if (/^(?:localhost|[\w-]+(?:\.[\w-]+)+|\[[\da-f:]+\])(?=[:/?]|$)/i.test(raw)) {
     return parseEndpoint("https://" + raw);
   }
+}
+
+export function resolveEndpointUrl(
+  rawInput: string,
+  api: ApiId,
+  singleModelUpstream?: string,
+): string | undefined {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return undefined;
+  const parsed = parseEndpoint(trimmed)
+    ?? (/^(?:localhost|[\w-]+(?:\.[\w-]+)+|\[[\da-f:]+\])(?=[:/?]|$)/i.test(trimmed)
+      ? parseEndpoint("https://" + trimmed)
+      : undefined);
+  if (!parsed) return undefined;
+
+  const reserveAlt = new URLSearchParams(parsed.query).has("alt");
+  if (api === "generate-content" && reserveAlt) return undefined;
+
+  const targetMeta = protocolById(api);
+  const current = protocolForPath(parsed.path, parsed.query);
+  const cleanGeminiModel = singleModelUpstream?.trim().replace(/^models\//, "");
+  const validSingleGeminiModel = Boolean(
+    cleanGeminiModel && cleanGeminiModel !== "." && cleanGeminiModel !== ".." && /^[A-Za-z0-9._-]+$/.test(cleanGeminiModel),
+  );
+
+  if (current) {
+    if (current.id === api) {
+      if (api === "generate-content" && singleModelUpstream !== undefined) {
+        if (geminiModelPlaceholder(parsed.origin + parsed.path)) {
+          if (!validSingleGeminiModel) return undefined;
+          return parsed.origin + parsed.path.replace(/(?:\{model\}|%7Bmodel%7D)(?=:generateContent$)/i, cleanGeminiModel!) + parsed.query;
+        }
+      }
+      return parsed.origin + parsed.path + parsed.query;
+    }
+    const prefix = current === gemini
+      ? parsed.path.slice(0, parsed.path.lastIndexOf("/models/"))
+      : parsed.path.slice(0, -current.suffix.length - 1);
+    const suffix = api === "generate-content" && validSingleGeminiModel
+      ? `models/${cleanGeminiModel}:generateContent`
+      : targetMeta.suffix;
+    if (api === "generate-content" && singleModelUpstream !== undefined && !validSingleGeminiModel) {
+      return undefined;
+    }
+    return parsed.origin + prefix + "/" + suffix + parsed.query;
+  }
+
+  const cleanPath = parsed.path.replace(/\/+$/, "");
+  const prefix = cleanPath || (api === "generate-content" ? "/v1beta" : "/v1");
+  if (api === "generate-content" && singleModelUpstream !== undefined) {
+    if (!validSingleGeminiModel) return undefined;
+    return `${parsed.origin}${prefix}/models/${cleanGeminiModel}:generateContent${parsed.query}`;
+  }
+  return `${parsed.origin}${prefix}/${targetMeta.suffix}${parsed.query}`;
+}
+
+export function splitSavedEndpoint(savedApiBase: string): { baseUrl: string; api: ApiId } {
+  const detected = detectProtocol(savedApiBase);
+  const api = detected?.id ?? "chat-completions";
+  const parsed = parseEndpoint(savedApiBase);
+  if (!parsed || !detected) return { baseUrl: savedApiBase, api };
+  const prefix = detected === gemini
+    ? parsed.path.slice(0, parsed.path.lastIndexOf("/models/"))
+    : parsed.path.slice(0, -detected.suffix.length - 1);
+  return {
+    baseUrl: prefix ? parsed.origin + prefix + parsed.query : savedApiBase,
+    api,
+  };
+}
+
+export function isValidHeaderName(name: string): boolean {
+  return /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name.trim());
 }
 
 export function endpointSuggestions(raw: string, browse = false) {
