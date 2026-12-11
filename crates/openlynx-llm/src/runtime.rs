@@ -15,9 +15,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    Request, Workload,
-    codec::ChatFormat,
-    config,
+    Request, Workload, config,
     health::{BackendHealth, HealthRegistry},
     ingress::body::{self, Outcome},
     observation::{self, RequestObservation},
@@ -258,7 +256,7 @@ impl Runtime {
             Err(failure) => {
                 exchange.observation.error_code = failure.code;
                 (
-                    failure.response(route.kind()),
+                    failure.response(route.api()),
                     Instant::now() + Duration::from_secs(5),
                 )
             }
@@ -295,30 +293,30 @@ impl Runtime {
         request: &Input,
         endpoint: &endpoint::Endpoint,
     ) -> Result<Vec<Prepared<'a>>, Failure> {
-        let downstream = endpoint.format;
+        let downstream = endpoint.api;
         let mut eligible = Vec::new();
         for backend in model.backends.iter().filter(|backend| backend.weight > 0) {
             let Some(provider) = self
                 .providers
                 .get(&backend.provider)
                 .ok_or_else(Failure::upstream)?
-                .select(endpoint.workload, downstream)
+                .select(downstream)
             else {
                 continue;
             };
             let encoded = (|| {
                 if let Input::Native(request) = request
                     && provider.native_chat
-                    && request.format == provider.format
+                    && Some(request.format) == provider.api.chat_format()
                 {
                     return Some(request.encode(&backend.upstream_model));
                 }
                 let mut request = request.typed()?;
                 request.set_model(backend.upstream_model.clone());
-                if provider.format == ChatFormat::OpenAiChat
+                if provider.api == config::Api::ChatCompletions
                     && let Request::Chat(chat) = &mut request
                 {
-                    if downstream == ChatFormat::OpenAiResponses {
+                    if downstream == config::Api::Responses {
                         chat.openai.store = Some(false);
                     }
                     if chat.stream == Some(true) {
@@ -355,10 +353,10 @@ impl Runtime {
 
     fn authenticate(
         &self,
-        kind: config::ProviderKind,
+        api: Option<config::Api>,
         headers: &HeaderMap,
     ) -> Result<Option<Identity>, Failure> {
-        let identity = endpoint::credential(kind, headers)?
+        let identity = endpoint::credential(api, headers)?
             .map(|secret| {
                 self.keys
                     .authenticate(secret)
@@ -379,8 +377,8 @@ impl Runtime {
                 "GET is required",
             ));
         }
-        endpoint::validate_query(request.uri(), config::ProviderKind::Openai, false)?;
-        let identity = self.authenticate(config::ProviderKind::Openai, request.headers())?;
+        endpoint::validate_query(request.uri(), None, false)?;
+        let identity = self.authenticate(None, request.headers())?;
         // The generation's ordered model map is the catalog; no upstream discovery or admission.
         let data: Vec<_> = self
             .models
@@ -415,7 +413,7 @@ impl Runtime {
         }
         let endpoint = route.parse(request.uri(), request.method())?;
         let identity = if self.policies.require_client_key {
-            self.authenticate(endpoint.kind, request.headers())?
+            self.authenticate(Some(endpoint.api), request.headers())?
         } else {
             None
         };
@@ -450,9 +448,9 @@ impl Runtime {
                     model.backends.iter().any(|backend| {
                         backend.weight > 0
                             && self.providers[&backend.provider]
-                                .select(workload, endpoint.format)
+                                .select(endpoint.api)
                                 .is_some_and(|driver| {
-                                    driver.native_chat && driver.format == endpoint.format
+                                    driver.native_chat && driver.api == endpoint.api
                                 })
                     })
                 });
@@ -518,7 +516,7 @@ impl Runtime {
         let identity = if identity.is_some() || model.allow_anonymous {
             identity
         } else {
-            self.authenticate(endpoint.kind, &headers)?
+            self.authenticate(Some(endpoint.api), &headers)?
         };
         match &identity {
             Some(identity) => {
@@ -622,7 +620,7 @@ impl Runtime {
             let mut attempt = Some(exchange.observation.attempt(
                 &selected.backend.id,
                 &selected.backend.provider,
-                observation::protocol(selected.provider.format, workload),
+                selected.provider.api.as_str(),
             ));
             attempt.as_mut().unwrap().actual_usage = Some(openlynx_limit::token::Receipt::new(
                 policies.iter().map(|p| (*p).clone()).collect(),
@@ -631,7 +629,6 @@ impl Runtime {
             let response = match selected
                 .provider
                 .send(
-                    workload,
                     &selected.backend.upstream_model,
                     request.is_streaming(),
                     &selected.encoded,
@@ -808,20 +805,20 @@ impl Failure {
             "Request cancelled",
         )
     }
-    fn response(&self, kind: config::ProviderKind) -> HttpResponse<Body> {
-        let payload = match kind {
-            config::ProviderKind::Openai => {
-                json!({"error":{"message":self.message,"type":self.code,"code":self.code,"param":null}})
-            }
-            config::ProviderKind::Anthropic => {
+    fn response(&self, api: Option<config::Api>) -> HttpResponse<Body> {
+        let payload = match api {
+            Some(config::Api::Messages) => {
                 json!({"type":"error","error":{"type":match self.status {
                 StatusCode::UNAUTHORIZED=>"authentication_error", StatusCode::FORBIDDEN=>"permission_error", StatusCode::NOT_FOUND=>"not_found_error", StatusCode::TOO_MANY_REQUESTS=>"rate_limit_error", StatusCode::BAD_REQUEST|StatusCode::PAYLOAD_TOO_LARGE=>"invalid_request_error", _=>"api_error"
             },"message":self.message}})
             }
-            config::ProviderKind::Gemini => {
+            Some(config::Api::GenerateContent) => {
                 json!({"error":{"code":self.status.as_u16(),"message":self.message,"status":match self.status {
                     StatusCode::UNAUTHORIZED=>"UNAUTHENTICATED",StatusCode::FORBIDDEN=>"PERMISSION_DENIED",StatusCode::NOT_FOUND=>"NOT_FOUND",StatusCode::TOO_MANY_REQUESTS=>"RESOURCE_EXHAUSTED",StatusCode::BAD_REQUEST|StatusCode::PAYLOAD_TOO_LARGE=>"INVALID_ARGUMENT",StatusCode::GATEWAY_TIMEOUT=>"DEADLINE_EXCEEDED",_=>"UNAVAILABLE"
                 }}})
+            }
+            _ => {
+                json!({"error":{"message":self.message,"type":self.code,"code":self.code,"param":null}})
             }
         };
         let mut response = json_response(self.status, payload);

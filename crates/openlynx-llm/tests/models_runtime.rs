@@ -16,7 +16,8 @@ use tokio_util::sync::CancellationToken;
 fn config() -> config::Config {
     serde_json::from_value(json!({
         "providers": {"private-provider": {
-            "kind": "openai", "base_url": "http://127.0.0.1:1/private",
+            "endpoints": ["/private/chat/completions", "/private/embeddings"],
+            "base_url": "http://127.0.0.1:1",
             "api_key": "upstream-secret"
         }},
         "models": {

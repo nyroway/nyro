@@ -1,5 +1,5 @@
 //! Effective identity shared by routing history and passive health.
-use crate::config::{Backend, OpenAiApi, Provider, ProviderKind};
+use crate::config::{Api, Backend, Provider};
 
 // Do not derive Debug: effective identity includes provider credentials.
 #[derive(Eq, PartialEq, Hash)]
@@ -7,8 +7,7 @@ pub(crate) struct BackendKey {
     model: String,
     backend: String,
     provider: String,
-    kind: ProviderKind,
-    api: OpenAiApi,
+    api: Option<Api>,
     native_chat: bool,
     base_url: String,
     endpoints: Vec<crate::config::EndpointPath>,
@@ -31,8 +30,11 @@ impl BackendKey {
             model: model.into(),
             backend: backend.id.clone(),
             provider: backend.provider.clone(),
-            kind: provider.kind,
-            api: provider.api.unwrap_or_default(),
+            api: provider
+                .endpoints
+                .first()
+                .map(crate::config::EndpointPath::api)
+                .or(provider.api),
             native_chat: provider.native_chat,
             base_url: base.into(),
             endpoints: provider.endpoints.clone(),
@@ -66,7 +68,7 @@ mod tests {
             priority: 0,
         };
         let mut provider: Provider = serde_json::from_value(serde_json::json!({
-            "kind":"openai", "base_url":"http://upstream.test/v1",
+            "api":"chat-completions", "base_url":"http://upstream.test/v1",
             "transport":{"proxy_url":"http://user:password@LOCALHOST:80"}
         }))
         .unwrap();

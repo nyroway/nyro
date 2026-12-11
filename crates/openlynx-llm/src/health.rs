@@ -144,7 +144,7 @@ impl Drop for Attempt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{OpenAiApi, ProviderKind};
+    use crate::config::Api;
 
     fn binding() -> (Backend, Provider, HealthConfig) {
         (
@@ -156,11 +156,13 @@ mod tests {
                 priority: 0,
             },
             Provider {
-                endpoints: vec![],
+                endpoints: vec![
+                    crate::config::EndpointPath::try_from("/v1/chat/completions".to_owned())
+                        .unwrap(),
+                ],
                 auth: None,
                 transport: Default::default(),
                 native_chat: false,
-                kind: ProviderKind::Openai,
                 api: None,
                 base_url: "https://example.test/v1".into(),
                 api_key: Some("secret".into()),
@@ -290,7 +292,7 @@ mod tests {
         weighted.weight = 42;
         weighted.priority = 3;
         let mut equivalent = provider.clone();
-        equivalent.api = Some(OpenAiApi::ChatCompletions);
+        equivalent.api = Some(Api::ChatCompletions);
         equivalent.base_url.push('/');
         let reused = registry.backend("chat", &weighted, &equivalent, &policy);
         assert!(Arc::ptr_eq(&first, &reused));
@@ -305,8 +307,14 @@ mod tests {
                 1 => backend.id = "other".into(),
                 2 => backend.provider = "other".into(),
                 3 => backend.upstream_model = "other".into(),
-                4 => provider.kind = ProviderKind::Anthropic,
-                5 => provider.api = Some(OpenAiApi::Responses),
+                4 => {
+                    provider.endpoints.clear();
+                    provider.api = Some(Api::Messages);
+                }
+                5 => {
+                    provider.endpoints.clear();
+                    provider.api = Some(Api::Responses);
+                }
                 6 => provider.base_url = "https://other.test/v1".into(),
                 7 => provider.api_key = Some("changed-secret".into()),
                 8 => policy.failure_threshold = 1,

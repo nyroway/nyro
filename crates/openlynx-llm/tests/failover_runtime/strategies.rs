@@ -4,7 +4,7 @@ use openlynx_llm::{config::Strategy, runtime::SharedResources};
 #[test]
 fn optional_routing_strategies_are_strict_and_default_to_weighted() {
     let base = json!({
-        "providers":{"p":{"kind":"openai","base_url":"http://127.0.0.1:1/v1"}},
+        "providers":{"p":{"api":"chat-completions","base_url":"http://127.0.0.1:1/v1"}},
         "models":{"public":{"provider":"p","upstream_model":"private","workloads":["chat"]}}
     });
     let default: Config = serde_json::from_value(base.clone()).unwrap();
@@ -307,8 +307,7 @@ async fn strategies_filter_incompatible_protocols_before_priority_and_sampling()
         model.backends[1].priority = 0;
         model.backends[2].priority = 0;
         model.backends[2].weight = 0;
-        config.providers.get_mut("p1").unwrap().kind =
-            openlynx_llm::config::ProviderKind::Anthropic;
+        config.providers.get_mut("p1").unwrap().api = Some(openlynx_llm::config::Api::Messages);
         let limit = ConcurrencyLimit::new(1).unwrap();
         let runtime = runtime(config, &limit, Options::default(), &Arc::default());
         // The input has no token limit and cannot be encoded for Anthropic.

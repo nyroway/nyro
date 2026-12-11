@@ -422,10 +422,13 @@ async fn chat_rejects_interleaved_output_and_settles_observed_usage_once() {
         )
         .await;
         for streaming in [false, true] {
-            let mut provider = json!({"kind":if target == "responses" {"openai"} else {target},"base_url":format!("{}/{}",fixture.base,if target == "gemini" {"v1beta"} else {"v1"})});
-            if target == "responses" {
-                provider["api"] = json!("responses");
-            }
+            let api = match target {
+                "openai" => "chat-completions",
+                "anthropic" => "messages",
+                "gemini" => "generate-content",
+                other => other,
+            };
+            let provider = json!({"api":api,"base_url":format!("{}/{}",fixture.base,if target == "gemini" {"v1beta"} else {"v1"})});
             let config = json!({"providers":{"p":provider},"models":{"public":{"provider":"p","upstream_model":"internal","workloads":["chat"],"subjects":["alice"],"quota":{"total_tokens":10,"reserve_tokens":1}}}});
             let limit = ConcurrencyLimit::new(1).unwrap();
             let gateway = support::runtime(
@@ -799,10 +802,13 @@ fn runtime_with_native(
     options: Options,
     native: bool,
 ) -> Runtime {
-    let mut provider = json!({"kind":if format == "responses" { "openai" } else { format },"base_url":format!("{}/{}",fixture.base,if format=="gemini"{"v1beta"}else{"v1"}),"api_key":"upstream-secret"});
-    if format == "responses" {
-        provider["api"] = json!("responses");
-    }
+    let api = match format {
+        "openai" => "chat-completions",
+        "anthropic" => "messages",
+        "gemini" => "generate-content",
+        other => other,
+    };
+    let mut provider = json!({"api":api,"base_url":format!("{}/{}",fixture.base,if format=="gemini"{"v1beta"}else{"v1"}),"api_key":"upstream-secret"});
     if native {
         provider["native_chat"] = json!(true);
     }
@@ -2424,10 +2430,12 @@ async fn cache_write_usage_settles_once_even_when_chat_stream_usage_is_hidden() 
     for target in ["openai", "responses"] {
         let fixture = upstream(target, "normal").await;
         for streaming in [false, true] {
-            let mut provider = json!({"kind":"openai","base_url":format!("{}/v1",fixture.base)});
-            if target == "responses" {
-                provider["api"] = json!("responses");
-            }
+            let api = if target == "responses" {
+                "responses"
+            } else {
+                "chat-completions"
+            };
+            let provider = json!({"api":api,"base_url":format!("{}/v1",fixture.base)});
             let config = json!({"providers":{"p":provider},"models":{"public":{"provider":"p","upstream_model":"internal","workloads":["chat"],"subjects":["alice"],"quota":{"total_tokens":10,"reserve_tokens":1}}}});
             let limit = ConcurrencyLimit::new(1).unwrap();
             let gateway = support::runtime(
@@ -2585,10 +2593,10 @@ async fn breakpoint_retries_skip_incompatible_backends_without_losing_markers() 
     let success = upstream("responses", "normal").await;
     let config: Config = serde_json::from_value(json!({
         "providers":{
-            "failed":{"kind":"openai","base_url":format!("{}/v1",failed.base),"api_key":"upstream-secret"},
-            "anthropic":{"kind":"anthropic","base_url":format!("{}/v1",anthropic.base),"api_key":"upstream-secret"},
-            "gemini":{"kind":"gemini","base_url":format!("{}/v1beta",gemini.base),"api_key":"upstream-secret"},
-            "success":{"kind":"openai","api":"responses","base_url":format!("{}/v1",success.base),"api_key":"upstream-secret"}},
+            "failed":{"api":"chat-completions","base_url":format!("{}/v1",failed.base),"api_key":"upstream-secret"},
+            "anthropic":{"api":"messages","base_url":format!("{}/v1",anthropic.base),"api_key":"upstream-secret"},
+            "gemini":{"api":"generate-content","base_url":format!("{}/v1beta",gemini.base),"api_key":"upstream-secret"},
+            "success":{"api":"responses","base_url":format!("{}/v1",success.base),"api_key":"upstream-secret"}},
         "models":{"public":{"max_attempts":2,"workloads":["chat"],"subjects":["alice"],"backends":[
             {"id":"first","provider":"failed","upstream_model":"internal","priority":0},
             {"id":"excluded-a","provider":"anthropic","upstream_model":"internal","priority":1},

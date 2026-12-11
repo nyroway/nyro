@@ -1,6 +1,6 @@
 //! The model suggestions exposed by the local console.
 
-use crate::{PROVIDERS, Provider, find};
+use crate::{Api, ModelInfo, ModelType, PROVIDERS, Provider, find};
 use anyhow::{Context, Result, ensure};
 use serde::de::{self, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -13,23 +13,68 @@ use std::fmt;
 pub const MAX_CACHE_BYTES: usize = 1 << 20;
 
 /// A complete set of suggestions for the built-in providers.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(transparent)]
 pub struct Catalog(Vec<Entry>);
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     id: String,
     name: String,
-    models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_env: Option<String>,
+    models: Vec<CatalogModel>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CatalogModel {
+    pub id: String,
+    #[serde(default)]
+    pub r#type: ModelType,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apis: Vec<Api>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reasoning: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tools: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vision: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+impl From<&ModelInfo> for CatalogModel {
+    fn from(info: &ModelInfo) -> Self {
+        Self {
+            id: info.id.into(),
+            r#type: info.r#type,
+            apis: info.apis.to_vec(),
+            context: info.context,
+            output: info.output,
+            reasoning: info.reasoning,
+            tools: info.tools,
+            vision: info.vision,
+        }
+    }
 }
 
 impl Entry {
-    fn new(provider: &Provider, models: Vec<String>) -> Self {
+    fn new(provider: &Provider, models: Vec<CatalogModel>) -> Self {
         Self {
             id: provider.id.into(),
             name: provider.name.into(),
+            doc: provider.doc.map(Into::into),
+            key_env: provider.key_env.map(Into::into),
             models,
         }
     }
@@ -42,16 +87,13 @@ impl Catalog {
             PROVIDERS
                 .iter()
                 .map(|provider| {
-                    Entry::new(
-                        provider,
-                        provider.models.iter().map(|&id| id.into()).collect(),
-                    )
+                    Entry::new(provider, provider.models.iter().map(Into::into).collect())
                 })
                 .collect(),
         )
     }
 
-    /// Project the provider-keyed models.dev v1 feed onto the console catalog.
+    /// Project the provider-keyed models.dev v2 feed onto the console catalog.
     pub fn from_models_dev(bytes: &[u8]) -> Result<Self> {
         let mut by_provider = BTreeMap::new();
         let mut remaining = MAX_CACHE_BYTES;
@@ -73,10 +115,70 @@ impl Catalog {
                     .context("model catalog too large")?;
                 let model: FeedModel = object(value)?;
                 ensure!(model.id == id, "catalog model ID mismatch");
-                models.push(id);
+                if model.status.as_deref() == Some("deprecated") {
+                    return Ok(());
+                }
+                let model_type = match model.r#type.as_deref() {
+                    None | Some("chat") => ModelType::Chat,
+                    Some("embedding") => ModelType::Embedding,
+                    Some(_) => return Ok(()),
+                };
+                let apis = if let Some(api_map) = model.api {
+                    let supported: Vec<Api> = api_map
+                        .keys()
+                        .filter_map(|key| Api::parse(key.as_ref()))
+                        .collect();
+                    if supported.is_empty() {
+                        return Ok(());
+                    }
+                    supported
+                } else {
+                    Vec::new()
+                };
+                let context = model
+                    .limit
+                    .as_ref()
+                    .and_then(|l| l.context)
+                    .filter(|&v| v > 0);
+                let output = model
+                    .limit
+                    .as_ref()
+                    .and_then(|l| l.output)
+                    .filter(|&v| v > 0);
+                let reasoning = model
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.reasoning.as_ref())
+                    .and_then(|r| r.supported)
+                    .unwrap_or(false);
+                let tools = model
+                    .capabilities
+                    .as_ref()
+                    .and_then(|c| c.tools.as_ref())
+                    .and_then(|t| t.supported)
+                    .unwrap_or(false);
+                let vision = model
+                    .modalities
+                    .as_ref()
+                    .and_then(|m| m.input.as_ref())
+                    .is_some_and(|inputs| {
+                        inputs
+                            .iter()
+                            .any(|item| item.starts_with("image/") || item == "application/pdf")
+                    });
+                models.push(CatalogModel {
+                    id,
+                    r#type: model_type,
+                    apis,
+                    context,
+                    output,
+                    reasoning,
+                    tools,
+                    vision,
+                });
                 Ok(())
             })?;
-            models.sort_unstable();
+            models.sort_unstable_by(|a, b| a.id.cmp(&b.id));
             by_provider.insert(provider.id, models);
             Ok(())
         })?;
@@ -92,6 +194,14 @@ impl Catalog {
             let entry: Entry = object(raw)?;
             let provider = find(&entry.id).context("unknown cached provider")?;
             ensure!(entry.name == provider.name, "cached provider name mismatch");
+            ensure!(
+                entry.doc.as_deref() == provider.doc,
+                "cached provider doc mismatch"
+            );
+            ensure!(
+                entry.key_env.as_deref() == provider.key_env,
+                "cached provider key_env mismatch"
+            );
             by_provider.insert(provider.id, entry.models);
         }
         Self::complete(by_provider)
@@ -100,7 +210,7 @@ impl Catalog {
     /// Keep usable suggestions in their original order, with at least one per provider.
     pub fn retain_supported(mut self, accepts: impl Fn(&str, &str) -> bool) -> Result<Self> {
         for entry in &mut self.0 {
-            entry.models.retain(|model| accepts(&entry.id, model));
+            entry.models.retain(|model| accepts(&entry.id, &model.id));
             ensure!(
                 !entry.models.is_empty(),
                 "no supported models for {}",
@@ -110,7 +220,7 @@ impl Catalog {
         Ok(self)
     }
 
-    fn complete(mut by_provider: BTreeMap<&str, Vec<String>>) -> Result<Self> {
+    fn complete(mut by_provider: BTreeMap<&str, Vec<CatalogModel>>) -> Result<Self> {
         let mut entries = Vec::with_capacity(PROVIDERS.len());
         for provider in PROVIDERS {
             let models = by_provider
@@ -118,7 +228,8 @@ impl Catalog {
                 .with_context(|| format!("missing catalog provider {}", provider.id))?;
             ensure!(!models.is_empty(), "empty model list for {}", provider.id);
             let mut seen = HashSet::with_capacity(models.len());
-            for id in &models {
+            for model in &models {
+                let id = &model.id;
                 ensure!(
                     !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control),
                     "invalid model ID for {}",
@@ -143,6 +254,39 @@ struct FeedProvider<'a> {
 struct FeedModel<'a> {
     #[serde(borrow)]
     id: Cow<'a, str>,
+    #[serde(borrow)]
+    status: Option<Cow<'a, str>>,
+    #[serde(rename = "type", borrow)]
+    r#type: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    api: Option<BTreeMap<Cow<'a, str>, &'a RawValue>>,
+    limit: Option<FeedLimit>,
+    capabilities: Option<FeedCapabilities>,
+    #[serde(borrow)]
+    modalities: Option<FeedModalities<'a>>,
+}
+
+#[derive(Deserialize)]
+struct FeedLimit {
+    context: Option<u64>,
+    output: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct FeedCapabilities {
+    reasoning: Option<FeedSupported>,
+    tools: Option<FeedSupported>,
+}
+
+#[derive(Deserialize)]
+struct FeedSupported {
+    supported: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct FeedModalities<'a> {
+    #[serde(borrow)]
+    input: Option<Vec<Cow<'a, str>>>,
 }
 
 fn object<'a, T: Deserialize<'a>>(raw: &'a RawValue) -> Result<T> {

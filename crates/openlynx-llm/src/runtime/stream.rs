@@ -104,27 +104,29 @@ impl StreamState {
         attempt: Option<AttemptObservation>,
     ) -> Self {
         let decoder = match upstream {
-            ChatFormat::OpenAiChat => Decode::Openai { done: false },
-            ChatFormat::OpenAiResponses => {
+            ChatFormat::ChatCompletions => Decode::Openai { done: false },
+            ChatFormat::Responses => {
                 Decode::Responses(openai::responses::StreamDecoder::with_limit(max_bytes))
             }
-            ChatFormat::Anthropic => {
+            ChatFormat::Messages => {
                 Decode::Anthropic(anthropic::StreamDecoder::with_limit(max_bytes))
             }
-            ChatFormat::Gemini => Decode::Gemini(gemini::StreamDecoder::with_limit(max_bytes)),
+            ChatFormat::GenerateContent => {
+                Decode::Gemini(gemini::StreamDecoder::with_limit(max_bytes))
+            }
         };
         let encoder = match downstream {
-            ChatFormat::OpenAiResponses => Encode::Responses(
+            ChatFormat::Responses => Encode::Responses(
                 openai::responses::StreamEncoder::with_limit(model, max_bytes),
             ),
-            ChatFormat::OpenAiChat => Encode::Openai {
+            ChatFormat::ChatCompletions => Encode::Openai {
                 encoder: openai::StreamEncoder::with_limit(model, max_bytes),
                 include_usage,
             },
-            ChatFormat::Anthropic => {
+            ChatFormat::Messages => {
                 Encode::Anthropic(anthropic::StreamEncoder::with_limit(model, max_bytes))
             }
-            ChatFormat::Gemini => {
+            ChatFormat::GenerateContent => {
                 Encode::Gemini(gemini::StreamEncoder::with_limit(model, max_bytes))
             }
         };

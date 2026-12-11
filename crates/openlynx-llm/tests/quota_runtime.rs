@@ -188,8 +188,16 @@ struct State {
 }
 fn configuration(upstreams: &[&Upstream], format: &str, total: u64) -> Case {
     let providers: serde_json::Map<_, _> = upstreams.iter().enumerate().map(|(i, u)| {
-        let mut value = json!({"kind":if format == "responses" {"openai"} else {format},"base_url":format!("{}/{}",u.base, if format == "gemini" {"v1beta"} else {"v1"}),"api_key":"upstream-secret"});
-        if format == "responses" { value["api"] = json!("responses"); }
+        let value = if format == "openai" {
+            json!({"endpoints":["/v1/chat/completions","/v1/embeddings"],"base_url":u.base,"api_key":"upstream-secret"})
+        } else {
+            let api = match format {
+                "anthropic" => "messages",
+                "gemini" => "generate-content",
+                other => other,
+            };
+            json!({"api":api,"base_url":format!("{}/{}",u.base, if format == "gemini" {"v1beta"} else {"v1"}),"api_key":"upstream-secret"})
+        };
         (format!("p{i}"), value)
     }).collect();
     let backends: Vec<_> = upstreams.iter().enumerate().map(|(i, _)| json!({"id":format!("b{i}"),"provider":format!("p{i}"),"upstream_model":"private","priority":i})).collect();

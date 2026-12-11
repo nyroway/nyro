@@ -33,8 +33,12 @@ impl Runtime {
             .unwrap_or(&self.options);
         let workload = endpoint.workload;
         let include_usage = request.include_usage();
-        let native = request.native_for(provider.format) && provider.native_chat;
+        let native = endpoint.api.chat_format().is_some_and(|fmt| {
+            provider.api == endpoint.api && request.native_for(fmt) && provider.native_chat
+        });
         if streaming {
+            let upstream_format = provider.api.chat_format().expect("chat stream");
+            let downstream_format = endpoint.api.chat_format().expect("chat stream");
             let is_sse = response
                 .headers()
                 .get("content-type")
@@ -49,8 +53,8 @@ impl Runtime {
             }
             let mut state = StreamState::new(
                 response,
-                provider.format,
-                endpoint.format,
+                upstream_format,
+                downstream_format,
                 public_model.clone(),
                 options.max_frame_bytes,
                 include_usage,
@@ -58,7 +62,7 @@ impl Runtime {
             );
             if native {
                 state = state.with_native(super::native::Stream::new(
-                    endpoint.format,
+                    downstream_format,
                     public_model,
                     include_usage,
                 )?);
@@ -107,8 +111,8 @@ impl Runtime {
         }
         let payload: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::upstream())?;
         if native {
-            let (payload, usage) =
-                super::native::response(payload, &public_model, endpoint.format)?;
+            let format = endpoint.api.chat_format().expect("chat response");
+            let (payload, usage) = super::native::response(payload, &public_model, format)?;
             if let Some(attempt) = attempt.as_mut()
                 && let Some(usage) = usage.as_ref()
             {
@@ -121,11 +125,13 @@ impl Runtime {
         }
         let payload = match workload {
             Workload::Chat => {
-                let mut response = match provider.format {
-                    ChatFormat::OpenAiResponses => openai::responses::decode_chat_response(payload),
-                    ChatFormat::OpenAiChat => openai::decode_chat_response(payload),
-                    ChatFormat::Anthropic => anthropic::decode_chat_response(payload),
-                    ChatFormat::Gemini => gemini::decode_chat_response(payload),
+                let upstream_format = provider.api.chat_format().expect("chat response");
+                let downstream_format = endpoint.api.chat_format().expect("chat response");
+                let mut response = match upstream_format {
+                    ChatFormat::Responses => openai::responses::decode_chat_response(payload),
+                    ChatFormat::ChatCompletions => openai::decode_chat_response(payload),
+                    ChatFormat::Messages => anthropic::decode_chat_response(payload),
+                    ChatFormat::GenerateContent => gemini::decode_chat_response(payload),
                 }
                 .map_err(|_| Failure::upstream())?;
                 if let Some(attempt) = attempt.as_mut()
@@ -137,13 +143,11 @@ impl Runtime {
                     attempt.complete();
                 }
                 response.model = public_model;
-                match endpoint.format {
-                    ChatFormat::OpenAiResponses => {
-                        openai::responses::encode_chat_response(&response)
-                    }
-                    ChatFormat::OpenAiChat => openai::encode_chat_response(&response),
-                    ChatFormat::Anthropic => anthropic::encode_chat_response(&response),
-                    ChatFormat::Gemini => gemini::encode_chat_response(&response),
+                match downstream_format {
+                    ChatFormat::Responses => openai::responses::encode_chat_response(&response),
+                    ChatFormat::ChatCompletions => openai::encode_chat_response(&response),
+                    ChatFormat::Messages => anthropic::encode_chat_response(&response),
+                    ChatFormat::GenerateContent => gemini::encode_chat_response(&response),
                 }
             }
             Workload::Embedding => {

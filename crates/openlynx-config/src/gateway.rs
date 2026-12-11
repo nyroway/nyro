@@ -77,7 +77,7 @@ impl Provider {
                 openlynx_provider::Auth::Bearer => Some(ProviderAuth::Bearer {}),
                 openlynx_provider::Auth::Protocol => None,
             };
-            return upstream(builtin.endpoints, &self.api_key, auth.as_ref());
+            return upstream(&builtin.endpoint_urls(), &self.api_key, auth.as_ref());
         }
         ensure!(
             self.id != "openlynx",
@@ -125,6 +125,8 @@ impl Provider {
 #[serde(deny_unknown_fields)]
 pub struct Model {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     pub api_base: Option<String>,
     pub api_key: Option<String>,
 }
@@ -195,6 +197,7 @@ impl Config {
             providers,
             models: vec![Model {
                 id,
+                alias: None,
                 api_base,
                 api_key,
             }],
@@ -369,10 +372,23 @@ fn compile_resources(
             .insert(provider.id.clone(), provider.compile()?);
     }
     for model in models {
-        let (namespace, name) = model_id(&model.id)?;
+        let (namespace, upstream_name) = model_id(&model.id)?;
+        let public_name = match model.alias.as_deref() {
+            Some(alias) => {
+                ensure!(
+                    !alias.trim().is_empty()
+                        && alias.trim() == alias
+                        && !alias.chars().any(char::is_control)
+                        && alias.len() <= MAX_RESOURCE_ID_BYTES,
+                    "invalid model alias"
+                );
+                alias
+            }
+            None => upstream_name,
+        };
         ensure!(
-            !config.models.contains_key(name),
-            DuplicateModelName(name.to_owned())
+            !config.models.contains_key(public_name),
+            DuplicateModelName(public_name.to_owned())
         );
         let binding = if namespace == "openlynx" {
             let url = model
@@ -383,7 +399,7 @@ fn compile_resources(
                 .api_key
                 .as_deref()
                 .context("custom model requires api_key")?;
-            let binding = format!("model/{name}");
+            let binding = format!("model/{public_name}");
             let provider = upstream(&[url], key, None)?;
             ensure!(
                 !provider.endpoints[0].uses_backend_model(),
@@ -408,13 +424,13 @@ fn compile_resources(
             .map(llm::EndpointPath::workload)
             .collect();
         config.models.insert(
-            name.into(),
+            public_name.into(),
             llm::Model {
                 strategy: Default::default(),
                 backends: vec![llm::Backend {
                     id: binding.clone(),
                     provider: binding,
-                    upstream_model: name.into(),
+                    upstream_model: upstream_name.into(),
                     weight: 1,
                     priority: 0,
                 }],
@@ -490,8 +506,6 @@ fn upstream(urls: &[&str], key: &str, auth: Option<&ProviderAuth>) -> Result<llm
     let mut urls = urls.iter();
     let (origin, first) =
         llm::EndpointPath::split_url(urls.next().context("provider requires an endpoint")?)?;
-    let kind = first.kind();
-    let api = first.api();
     let mut endpoints = vec![first];
     for url in urls {
         let (other_origin, path) = llm::EndpointPath::split_url(url)?;
@@ -522,8 +536,7 @@ fn upstream(urls: &[&str], key: &str, auth: Option<&ProviderAuth>) -> Result<llm
         (Some(key.to_owned()), None)
     };
     Ok(llm::Provider {
-        kind,
-        api,
+        api: None,
         native_chat: true,
         base_url: origin,
         endpoints,

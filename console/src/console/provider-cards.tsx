@@ -2,7 +2,7 @@ import { Building2, ChevronRight } from "lucide-react";
 import type { Resource } from "./api";
 import type { Copy } from "./copy";
 import { ProviderTile } from "./provider-logo";
-import { providerLabel, type ProviderOption } from "./resource-fields";
+import { isGeneratedCustomId, providerLabel, type ProviderOption } from "./resource-fields";
 
 export function ProviderCards({ providers, term, c, onConnect, onBrowse, onManage }: {
   providers: ProviderOption[];
@@ -14,7 +14,7 @@ export function ProviderCards({ providers, term, c, onConnect, onBrowse, onManag
 }) {
   const visible = providers.filter(p => !term || p.id.includes(term) || p.name.toLowerCase().includes(term)
     || p.addedModels.some(model => model.toLowerCase().includes(term))
-    || p.catalog?.models.some(model => model.toLowerCase().includes(term)));
+    || p.catalog?.models.some(model => model.id.toLowerCase().includes(term)));
 
   if (!visible.length) {
     return <div className="panel feedback"><Building2 /><strong>{term ? c.noResults : c.noResources}</strong></div>;
@@ -24,12 +24,13 @@ export function ProviderCards({ providers, term, c, onConnect, onBrowse, onManag
       {visible.map(provider => {
         const { credential, catalog } = provider;
         const titleId = `provider-name-${provider.id}`;
-        const idLabel = credential?.api_base && provider.name !== provider.id ? `provider-id-${provider.id}` : undefined;
+        const showIdSubtitle = Boolean(credential?.api_base && !isGeneratedCustomId(provider.id) && provider.name !== provider.id);
+        const idLabel = showIdSubtitle ? `provider-id-${provider.id}` : undefined;
         const description = idLabel ? titleId + " " + idLabel : titleId;
         return (
           <article key={provider.id} className={`card provider-card${credential ? "" : " unconfigured"}`} aria-labelledby={titleId} aria-describedby={idLabel}>
             <header>
-              <ProviderTile provider={provider.id} kind={credential?.api_base ? "custom" : "model"} size="lg" />
+              <ProviderTile provider={credential?.api_base ? provider.name : provider.id} kind={credential?.api_base ? "custom" : "model"} size="lg" />
               <div>
                 <h2 id={titleId}>{provider.name}</h2>
                 {idLabel && <small className="provider-id" id={idLabel}>{provider.id}</small>}

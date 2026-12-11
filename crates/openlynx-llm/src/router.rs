@@ -189,7 +189,7 @@ mod tests {
 
     fn configuration() -> crate::config::Config {
         serde_json::from_value(serde_json::json!({
-            "providers":{"p":{"kind":"openai","base_url":"http://localhost/v1","api_key":"secret"}},
+            "providers":{"p":{"endpoints":["/v1/chat/completions"],"base_url":"http://localhost/v1","api_key":"secret"}},
             "models":{"public":{"workloads":["chat"],"backends":[
                 {"id":"a","provider":"p","upstream_model":"private"},
                 {"id":"b","provider":"p","upstream_model":"private"}
@@ -326,8 +326,7 @@ mod tests {
             .unwrap()
             .base_url
             .push('/');
-        equivalent.providers.get_mut("p").unwrap().api =
-            Some(crate::config::OpenAiApi::ChatCompletions);
+        equivalent.providers.get_mut("p").unwrap().api = Some(crate::config::Api::ChatCompletions);
         let reused = registry.bind(
             "public",
             &equivalent.models["public"],
@@ -351,8 +350,14 @@ mod tests {
                 3 => provider.base_url = "http://other/v1".into(),
                 4 => provider.api_key = Some("rotated".into()),
                 5 => provider.native_chat = true,
-                6 => provider.api = Some(crate::config::OpenAiApi::Responses),
-                7 => provider.kind = crate::config::ProviderKind::Anthropic,
+                6 => {
+                    provider.endpoints.clear();
+                    provider.api = Some(crate::config::Api::Responses);
+                }
+                7 => {
+                    provider.endpoints.clear();
+                    provider.api = Some(crate::config::Api::Messages);
+                }
                 8 => provider.transport.proxy_url = Some("http://proxy.test:8080".into()),
                 9 => provider.transport.http1_only = true,
                 _ => unreachable!(),
@@ -390,7 +395,7 @@ mod tests {
 #[test]
 fn discarded_candidate_cannot_reset_live_round_robin_credit() {
     let cfg: crate::config::Config = serde_json::from_value(serde_json::json!({
-        "providers":{"p":{"kind":"openai","base_url":"https://example.test/v1"}},
+        "providers":{"p":{"api":"chat-completions","base_url":"https://example.test/v1"}},
         "models":{"m":{"workloads":["chat"],"backends":[
             {"id":"a","provider":"p","upstream_model":"m","weight":3},
             {"id":"b","provider":"p","upstream_model":"m","weight":1}

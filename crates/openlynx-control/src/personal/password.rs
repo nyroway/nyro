@@ -81,9 +81,7 @@ pub(super) async fn read(db: &mut SqliteConnection) -> Result<Option<ConsolePass
 impl Store {
     pub async fn console_password(&mut self) -> Result<Option<ConsolePassword>, Error> {
         self.ensure_ready()?;
-        if inspect_schema(&mut self.db).await?.ok_or(Error::Schema)? < 4 {
-            return Ok(None);
-        }
+        inspect_schema(&mut self.db).await?.ok_or(Error::Schema)?;
         read(&mut self.db).await
     }
 

@@ -79,13 +79,15 @@ fn runtime(upstream: &Upstream, limit: ConcurrencyLimit, options: Options) -> Ru
         providers: BTreeMap::from([(
             "upstream".into(),
             config::Provider {
-                endpoints: vec![],
+                endpoints: vec![
+                    "/v1/chat/completions".to_owned().try_into().unwrap(),
+                    "/v1/embeddings".to_owned().try_into().unwrap(),
+                ],
                 auth: None,
                 transport: Default::default(),
                 native_chat: false,
-                kind: config::ProviderKind::Openai,
                 api: None,
-                base_url: upstream.url.clone(),
+                base_url: upstream.url.trim_end_matches("/v1").to_owned(),
                 api_key: Some("upstream-secret".into()),
             },
         )]),

@@ -24,7 +24,7 @@ use tokio_util::sync::CancellationToken;
 #[test]
 fn canonical_routing_configuration_is_accepted() {
     let config = serde_json::from_value::<Config>(json!({
-        "providers":{"p":{"kind":"openai","base_url":"http://127.0.0.1:1/v1"}},
+        "providers":{"p":{"api":"chat-completions","base_url":"http://127.0.0.1:1/v1"}},
         "models":{"public":{"backends":[{"id":"primary","provider":"p","upstream_model":"private"}],"workloads":["chat"]}}
     }));
     assert!(config.is_ok(), "{config:?}");
@@ -191,7 +191,18 @@ fn configuration(upstreams: &[&Upstream], weights: &[u32], workloads: &[&str]) -
     let mut backends = Vec::new();
     for (index, (upstream, weight)) in upstreams.iter().zip(weights).enumerate() {
         let id = format!("provider-{index}");
-        providers.insert(id.clone(), json!({"kind":upstream.format,"base_url":upstream.base,"api_key":format!("provider-secret-{index}")}));
+        let entry = if workloads.contains(&"embedding") && upstream.format == "openai" {
+            json!({"endpoints":["/v1/chat/completions","/v1/embeddings"],"base_url":upstream.base.trim_end_matches("/v1"),"api_key":format!("provider-secret-{index}")})
+        } else {
+            let api = match upstream.format {
+                "openai" => "chat-completions",
+                "anthropic" => "messages",
+                "gemini" => "generate-content",
+                other => other,
+            };
+            json!({"api":api,"base_url":upstream.base,"api_key":format!("provider-secret-{index}")})
+        };
+        providers.insert(id.clone(), entry);
         backends.push(json!({"id":format!("backend-{index}"),"provider":id,"upstream_model":format!("private-{index}"),"weight":weight}));
     }
     serde_json::from_value(json!({"providers":providers,"models":{"public":{"backends":backends,"workloads":workloads,"subjects":["alice"]}}})).unwrap()

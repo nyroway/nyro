@@ -37,6 +37,7 @@ const ALIASES = new Map(Object.entries({
   modelscope: "modelscope-color",
   aihubmix: "aihubmix-color",
   longcat: "longcat-color",
+  spacexsi: "xai",
 }));
 
 const cache = new Map<string, string>();
@@ -54,8 +55,11 @@ function normalizeSvg(raw: string, key: string) {
 
 function resolveKey(hint?: string | null): string | null {
   if (!hint) return null;
-  const tokens = hint
-    .toLowerCase()
+  const full = hint.trim().toLowerCase();
+  const fullAlias = ALIASES.get(full);
+  if (fullAlias && loaderMap.has(fullAlias)) return fullAlias;
+  if (loaderMap.has(full)) return full;
+  const tokens = full
     .split(/[^a-z0-9]+/g)
     .filter(Boolean);
   for (const token of tokens) {
@@ -76,7 +80,7 @@ export function ProviderTile({
   size?: "sm" | "md" | "lg";
 }) {
   const isCustom = kind === "custom" || provider === "openlynx";
-  const key = isCustom ? null : resolveKey(provider);
+  const key = provider === "openlynx" ? null : resolveKey(provider);
   const [loaded, setLoaded] = useState<{ key: string; svg: string } | null>(null);
   const markup = !key ? "" : (cache.get(key) ?? (loaded?.key === key ? loaded.svg : ""));
 

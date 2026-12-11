@@ -13,7 +13,7 @@ use openlynx_provider::catalog::{Catalog, MAX_CACHE_BYTES};
 use serde_json::json;
 use std::{sync::Arc, time::Duration};
 
-const MODELS_DEV: &str = "https://models.dev/api.json";
+const MODELS_DEV: &str = "https://models.dev/experimental/v2.0/api.json";
 const MAX_DOWNLOAD_BYTES: usize = 32 * 1024 * 1024;
 
 pub(super) async fn current(

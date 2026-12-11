@@ -1,15 +1,15 @@
 # OpenLynx SQLite schema
 
-## Personal SQLite gateway, schema version 7
+## Personal SQLite gateway, schema version 1
 
-`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 7`, and verifies the identity, tables and indexes on reopen. On startup, the gateway upgrades verified databases from versions 3, 4, 5 and 6 by adding the missing columns in one transaction. Existing providers start with a NULL display name. Version 6 custom providers retain their endpoint and authentication. An offline password change commits the upgrade together with the new verifier or its removal. For earlier development schemas, select a fresh path with `--database`. [Schema and storage code](../../crates/openlynx-control/src/personal.rs)
+`openlynx [serve]` opens `~/.openlynx/openlynx.db` or the file given by `--database PATH`. One gateway owns the file. It creates six SQLite `STRICT` tables, sets `PRAGMA application_id = 0x4F4C5958` and `PRAGMA user_version = 1`, and verifies the identity, tables and indexes on reopen. For databases from earlier development builds, select a fresh path with `--database`. [Schema and storage code](../../crates/openlynx-control/src/personal.rs)
 
 The four resource tables use the configured resource ID as a `TEXT PRIMARY KEY`.
 
 | Table | Other columns | Stored values |
 |---|---|---|
 | `providers` | `api_key TEXT NOT NULL`, `api_base TEXT`, `auth TEXT`, `name TEXT` | Literal upstream key, complete custom endpoint, optional authentication override and optional custom display name |
-| `models` | `api_base TEXT`, `api_key TEXT` | Nullable complete endpoint and upstream key for a custom model |
+| `models` | `api_base TEXT`, `api_key TEXT`, `alias TEXT` | Nullable complete endpoint and upstream key for a custom model, and optional public client model alias |
 | `mcps` | `url TEXT NOT NULL`, `api_key TEXT`, `allowed_tools TEXT NOT NULL` | Streamable HTTP endpoint, optional bearer token and a JSON array of permitted tool names |
 | `keys` | `secret TEXT NOT NULL UNIQUE CHECK (length(secret) > 0)` | Client key value, available for copying in the local console |
 
@@ -33,4 +33,4 @@ The first transaction creates the schema and saves the generated default client 
 
 `settings.console_password_hash TEXT` is either NULL (local passwordless access) or a salted Argon2id hash. The gateway keeps browser sessions in memory. Password changes use a dedicated operation, and the settings API exposes only the retention period. [Console password](../standalone/rust-serve.md#console-password)
 
-`settings.provider_catalog TEXT` holds the last validated model suggestions as a JSON array of built-in provider IDs, display names and model IDs. A manual refresh replaces this value in one transaction. A NULL or unusable cache selects the bundled suggestions. [Provider catalog](../standalone/rust-serve.md#model-suggestions)
+`settings.provider_catalog TEXT` holds the last validated model suggestions as a JSON array of built-in provider IDs, display names, documentation links, environment variable hints and model capability objects. A manual refresh replaces this value in one transaction. A NULL or unusable cache selects the bundled suggestions. [Provider catalog](../standalone/rust-serve.md#model-suggestions)

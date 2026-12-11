@@ -1,9 +1,5 @@
 //! LLM request and attempt records. Accounting stays separate from log delivery.
-use crate::{
-    EmbeddingUsage, Usage, Workload,
-    codec::{ChatFormat, CodecError},
-    ingress::body::Outcome,
-};
+use crate::{EmbeddingUsage, Usage, codec::CodecError, ingress::body::Outcome};
 use std::sync::{Arc, Mutex};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -27,16 +23,6 @@ pub struct RequestLog {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
-}
-
-pub(crate) fn protocol(format: ChatFormat, workload: Workload) -> &'static str {
-    match (format, workload) {
-        (ChatFormat::OpenAiChat, Workload::Embedding) => "openai_embedding",
-        (ChatFormat::OpenAiChat, _) => "openai_chat",
-        (ChatFormat::OpenAiResponses, _) => "openai_responses",
-        (ChatFormat::Anthropic, _) => "anthropic",
-        (ChatFormat::Gemini, _) => "gemini",
-    }
 }
 
 fn outcome_name(outcome: Outcome) -> &'static str {

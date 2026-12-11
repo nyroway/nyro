@@ -1,6 +1,6 @@
 use openlynx_llm::{
     Workload,
-    config::{Backend, Config, Model, Provider, ProviderKind},
+    config::{Api, Backend, Config, Model, Provider},
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,8 +11,7 @@ fn valid_config() -> Config {
             "openai".into(),
             Provider {
                 endpoints: vec![],
-                kind: ProviderKind::Openai,
-                api: None,
+                api: Some(Api::ChatCompletions),
                 native_chat: false,
                 base_url: "https://api.example.test/v1".into(),
                 api_key: Some("provider-secret".into()),
@@ -43,35 +42,31 @@ fn valid_config() -> Config {
 
 #[test]
 fn native_chat_requires_supported_matching_protocol_capability() {
-    for (kind, api, valid) in [
-        ("openai", None, true),
-        ("openai", Some("chat_completions"), true),
-        ("openai", Some("responses"), true),
-        ("anthropic", None, true),
-        ("gemini", None, true),
-        ("anthropic", Some("chat_completions"), false),
-        ("gemini", Some("chat_completions"), false),
+    for (api, valid) in [
+        ("chat-completions", true),
+        ("responses", true),
+        ("messages", true),
+        ("generate-content", true),
+        ("embeddings", false),
     ] {
-        let mut value = json!({"providers":{"p":{"kind":kind,"base_url":"http://localhost/v1","native_chat":true}},
+        let value = json!({"providers":{"p":{"api":api,"base_url":"http://localhost/v1","native_chat":true}},
             "models":{"m":{"provider":"p","upstream_model":"upstream","workloads":["chat"],"allow_anonymous":true}}});
-        if let Some(api) = api {
-            value["providers"]["p"]["api"] = json!(api);
-        }
         let config: Config =
             serde_json::from_value(value).expect("native_chat is a supported field");
-        assert_eq!(config.validate().is_ok(), valid, "{kind} {api:?}");
+        assert_eq!(config.validate().is_ok(), valid, "{api}");
     }
 }
 
 #[test]
-fn serde_requires_known_provider_kind_and_rejects_unknown_fields() {
-    let missing_kind = r#"{"providers":{"p":{"base_url":"https://example.test"}},"models":{}}"#;
-    let unknown_kind =
-        r#"{"providers":{"p":{"kind":"other","base_url":"https://example.test"}},"models":{}}"#;
-    let unknown_field = r#"{"providers":{"p":{"kind":"openai","base_url":"https://example.test","extra":true}},"models":{}}"#;
+fn serde_requires_known_provider_api_and_rejects_unknown_fields() {
+    let missing_api = r#"{"providers":{"p":{"base_url":"https://example.test"}},"models":{}}"#;
+    let unknown_api =
+        r#"{"providers":{"p":{"api":"other","base_url":"https://example.test"}},"models":{}}"#;
+    let unknown_field = r#"{"providers":{"p":{"api":"chat-completions","base_url":"https://example.test","extra":true}},"models":{}}"#;
 
-    assert!(serde_json::from_str::<Config>(missing_kind).is_err());
-    assert!(serde_json::from_str::<Config>(unknown_kind).is_err());
+    let missing: Config = serde_json::from_str(missing_api).unwrap();
+    assert!(missing.validate().is_err());
+    assert!(serde_json::from_str::<Config>(unknown_api).is_err());
     assert!(serde_json::from_str::<Config>(unknown_field).is_err());
 }
 
@@ -79,7 +74,7 @@ fn serde_requires_known_provider_kind_and_rejects_unknown_fields() {
 fn serde_applies_only_the_declared_policy_defaults() {
     let parsed: Config = serde_json::from_str(
         r#"{
-            "providers":{"p":{"kind":"openai","base_url":"https://example.test"}},
+            "providers":{"p":{"api":"chat-completions","base_url":"https://example.test"}},
             "models":{"m":{"provider":"p","upstream_model":"upstream","workloads":["chat"]}}
         }"#,
     )
@@ -162,26 +157,44 @@ fn debug_never_exposes_provider_credentials() {
 }
 
 #[test]
-fn api_selector_is_openai_only_and_responses_is_chat_only() {
-    for api in ["chat_completions", "responses"] {
+fn api_selector_matches_workloads_and_endpoints_cannot_conflict() {
+    for (api, workload, valid) in [
+        ("chat-completions", "chat", true),
+        ("chat-completions", "embedding", false),
+        ("responses", "chat", true),
+        ("responses", "embedding", false),
+        ("messages", "chat", true),
+        ("messages", "embedding", false),
+        ("generate-content", "chat", true),
+        ("generate-content", "embedding", false),
+        ("embeddings", "chat", false),
+        ("embeddings", "embedding", true),
+    ] {
         let mut value = serde_json::to_value(valid_config()).unwrap();
         value["providers"]["openai"]["api"] = api.into();
-        let config: Config = serde_json::from_value(value.clone()).unwrap();
-        assert!(config.validate().is_ok());
-        for kind in ["anthropic", "gemini"] {
-            value["providers"]["openai"]["kind"] = kind.into();
-            let config: Config = serde_json::from_value(value.clone()).unwrap();
-            assert!(config.validate().is_err());
-        }
+        value["models"]["chat"]["workloads"] = serde_json::json!([workload]);
+        let config: Config = serde_json::from_value(value).unwrap();
+        assert_eq!(config.validate().is_ok(), valid, "{api} {workload}");
     }
     let mut value = serde_json::to_value(valid_config()).unwrap();
-    value["providers"]["openai"]["api"] = "responses".into();
-    value["models"]["chat"]["workloads"] = serde_json::json!(["embedding"]);
-    let config: Config = serde_json::from_value(value.clone()).unwrap();
-    assert!(config.validate().is_err());
-    value["providers"]["openai"]["api"] = "chat_completions".into();
-    let config: Config = serde_json::from_value(value.clone()).unwrap();
-    assert!(config.validate().is_ok());
+    value["providers"]["openai"]["endpoints"] = serde_json::json!(["/v1/messages"]);
+    value["providers"]["openai"]["api"] = "chat-completions".into();
+    assert!(
+        serde_json::from_value::<Config>(value.clone())
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    value["providers"]["openai"]["api"] = serde_json::Value::Null;
+    value["providers"]["openai"]["endpoints"] =
+        serde_json::json!(["/v1/chat/completions", "/other/chat/completions"]);
+    assert!(
+        serde_json::from_value::<Config>(value.clone())
+            .unwrap()
+            .validate()
+            .is_err()
+    );
+    value["providers"]["openai"]["endpoints"] = serde_json::json!([]);
     value["providers"]["openai"]["api"] = "unknown".into();
     assert!(serde_json::from_value::<Config>(value).is_err());
 }
@@ -269,25 +282,20 @@ fn backend_validation_rejects_empty_duplicate_disabled_and_unknown_targets() {
 
 #[test]
 fn disabled_backends_must_support_every_declared_workload_and_valid_model_names() {
-    for (kind, api, workloads, upstream_model) in [
+    for (api, workloads, upstream_model) in [
+        ("messages", serde_json::json!(["chat", "embedding"]), "u"),
+        ("generate-content", serde_json::json!(["embedding"]), "u"),
+        ("responses", serde_json::json!(["embedding"]), "u"),
+        ("embeddings", serde_json::json!(["chat"]), "u"),
         (
-            "anthropic",
-            None,
-            serde_json::json!(["chat", "embedding"]),
-            "u",
+            "generate-content",
+            serde_json::json!(["chat"]),
+            "models/../bad",
         ),
-        ("gemini", None, serde_json::json!(["embedding"]), "u"),
-        (
-            "openai",
-            Some("responses"),
-            serde_json::json!(["embedding"]),
-            "u",
-        ),
-        ("gemini", None, serde_json::json!(["chat"]), "models/../bad"),
     ] {
         let mut value = serde_json::to_value(valid_config()).unwrap();
         value["providers"]["disabled"] =
-            serde_json::json!({"kind": kind, "api": api, "base_url": "https://example.test"});
+            serde_json::json!({"api": api, "base_url": "https://example.test"});
         value["models"]["chat"] = serde_json::json!({
             "backends": [
                 {"id": "primary", "provider": "openai", "upstream_model": "u"},
@@ -295,7 +303,7 @@ fn disabled_backends_must_support_every_declared_workload_and_valid_model_names(
             ], "workloads": workloads
         });
         let config: Config = serde_json::from_value(value).unwrap();
-        assert!(config.validate().is_err(), "{kind} {api:?}");
+        assert!(config.validate().is_err(), "{api}");
     }
 }
 
